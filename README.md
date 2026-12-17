@@ -1,0 +1,87 @@
+# C'escacs — Clean Architecture TypeScript Project & Prototype
+
+Interactive **C'escacs** (169-hexagonal Catalan chess variant) static web application built in **TypeScript + React + Vite** following **Clean Architecture**.
+
+Includes the official 169-hex CTL rule engine, `CTL-AN` / `PDTL` notation codecs, email correspondence workflows, visual custom initial position editor, save/load for positions (`.pdtl`) and games (`cescacs-game-v1`), and serverless static-web multiplayer adapters (WebRTC LAN P2P, Web Bluetooth LE, `BroadcastChannel`, and WebSocket).
+
+---
+
+## Prerequisites
+
+- **Node.js** 20+ (LTS recommended)
+- **npm** 10+
+
+---
+
+## Running the Prototype Locally
+
+1. **Install dependencies**:
+   ```bash
+   npm install
+   ```
+
+2. **Start the development server**:
+   ```bash
+   npm run dev
+   ```
+   This starts Vite on port `3000` bound to `0.0.0.0` (`vite --port=3000 --host=0.0.0.0`), so it is reachable both locally and from other devices on the same Wi-Fi/LAN:
+   - Local browser: `http://localhost:3000`
+   - Mobile/second device on the same LAN: `http://<your-machine-lan-ip>:3000`
+
+3. **Open the interactive prototype**:
+   - In the top navigation bar, click **Hex Prototype**.
+   - Use **Context Spec**, **Docs**, and **Clean Layers** to read, copy, or download all architectural and rules documentation directly from the web UI.
+
+---
+
+## Build, Type-Check & Static Deployment
+
+- **Type-check (`tsc --noEmit`)**:
+  ```bash
+  npm run lint
+  ```
+
+- **Build production static bundle (`dist/`)**:
+  ```bash
+  npm run build
+  ```
+
+- **Preview the built static site locally**:
+  ```bash
+  npm run preview
+  ```
+
+> **Note on Browser APIs (Bluetooth & LAN)**:
+> - **Web Bluetooth LE** requires **HTTPS** (or `http://localhost`) in Chromium-based browsers (Chrome/Edge on Desktop or Android; unavailable on iOS Safari).
+> - **Serverless LAN P2P (WebRTC)** and **Same-Browser Tabs (`BroadcastChannel`)** work directly over `localhost` or HTTPS without a backend server.
+
+---
+
+## Prototype Capabilities
+
+- **Interactive 169-Hex Board**: Full official C'escacs rules (`src/core/ruleEngine.ts`) including triple pawn advances, 60° oblique moves, 30° captures, en passant (`@` / `@@`), scornful pawn capture, knight jump + ride, elephant trunk + legs, Pegasus/Wyvern without ride, 5 King's Leaps, 19 simple + 5 double castlings, regainable promotions, awaiting promotion (`=&`), and forced delayed promotion.
+- **Manual & Email Correspondence Play** (**Play & Email** tab): Enter moves in `CTL-AN` (including numbered email lines such as `1. E7-E13`), copy ready-to-send email drafts, or open a prefilled `mailto:` draft.
+- **Custom Initial Position & `.pdtl` Persistence** (**Setup Position** button & **Position** tab): Edit positions visually on the 169-hex board or via `PDTL` text strings, and save/load standalone `.pdtl` position files.
+- **Full Game Save / Load** (**Game File** tab): Save and reload full games in JSON (`cescacs-game-v1`, with `initialPdtl: ""` when starting from the default position) or `[InitialPDTL "..."]` plain-text transcripts, and immediately continue playing on both GUI and remote interfaces.
+- **Multiplayer Sync** (**Multiplayer Network** panel): Pair via WebRTC LAN P2P, Bluetooth LE GATT, Same-Browser Tabs (`BroadcastChannel`), or an optional WebSocket relay, and synchronize moves (`MOVE`), position setups (`PDTL_RESET`), and loaded games (`GAME_SYNC`).
+
+---
+
+## Architecture & Documentation
+
+```text
+.
+├── README.md                  # Quickstart & commands to run the prototype
+├── context.md                 # Full Clean Architecture, CUDA/Xeon & self-learning spec
+├── docs/
+│   ├── rules.md               # Official C'escacs piece, pawn, castling & scoring rules
+│   ├── notation.md            # Official CTL coordinates, CTL-AN, PDTL & CTL-PGN spec
+│   ├── networking.md          # Static-web WebRTC LAN, Bluetooth LE & WebSocket transport spec
+│   ├── email-and-games.md     # Email correspondence, custom setup, .pdtl & game archive formats
+│   └── custom-ui.md           # Developer guide (Catalan) for replacing the prototype UI
+└── src/
+    ├── core/                  # Layer 1: Pure domain & rules (zero external dependencies)
+    ├── application/           # Layer 2: GameCoordinator & ports
+    ├── adapters/              # Layer 3: BoardPresenter, controllers, evaluators & network adapters
+    └── infrastructure/        # Layer 4: Prototype React SVG UI, editors & viewers
+```
