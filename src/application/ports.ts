@@ -1,0 +1,119 @@
+import { GameState, Move, PieceColor, PieceType } from '../core/gameState';
+import { HexCoord } from '../core/hexCoords';
+
+export interface CandidateMoveScore {
+  readonly move: Move;
+  readonly scoreCentipawns: number;
+  readonly notation: string;
+}
+
+export interface AvailableCastlingViewModel {
+  readonly code: string;
+  readonly kind: 'KRK' | 'KRD' | 'KRR';
+}
+
+export interface PendingPromotionViewModel {
+  readonly from: HexCoord;
+  readonly to: HexCoord;
+  readonly options: readonly PieceType[];
+  readonly isDelayed: boolean;
+}
+
+export interface BoardCellViewModel {
+  readonly key: string;
+  readonly q: number;
+  readonly line: number;
+  readonly colorIndex: 0 | 1 | 2;
+  readonly piece?: {
+    readonly color: PieceColor;
+    readonly type: PieceType;
+  };
+  readonly isSelected: boolean;
+  readonly isLegalTarget: boolean;
+  readonly isLastMoveFrom: boolean;
+  readonly isLastMoveTo: boolean;
+  readonly isBestMoveFrom: boolean;
+  readonly isBestMoveTo: boolean;
+}
+
+export interface EmailMoveDraftViewModel {
+  readonly subject: string;
+  readonly body: string;
+  readonly mailtoHref: string;
+}
+
+export interface BoardViewModel {
+  readonly turnLabel: string;
+  readonly turn: PieceColor;
+  readonly moveNumber: number;
+  readonly isInCheck: boolean;
+  readonly statusMessage: string | null;
+  readonly errorMessage: string | null;
+  readonly cells: readonly BoardCellViewModel[];
+  readonly moveLog: readonly string[];
+  readonly lastMoveNotation: string | null;
+  readonly initialPdtl: string;
+  readonly isCustomInitialPosition: boolean;
+  readonly pdtlString: string;
+  readonly transcriptText: string;
+  readonly gameArchiveJson: string;
+  readonly emailDraft: EmailMoveDraftViewModel;
+  readonly candidateMoves: readonly CandidateMoveScore[];
+  readonly availableCastlings: readonly AvailableCastlingViewModel[];
+  readonly pendingPromotion: PendingPromotionViewModel | null;
+}
+
+export interface IGamePresenter {
+  present(snapshot: {
+    state: GameState;
+    initialPdtl: string;
+    selectedHex: HexCoord | null;
+    legalTargets: readonly HexCoord[];
+    availableCastlings: readonly AvailableCastlingViewModel[];
+    pendingPromotion: PendingPromotionViewModel | null;
+    candidateMoves: readonly CandidateMoveScore[];
+    statusMessage: string | null;
+    errorMessage: string | null;
+  }): void;
+}
+
+export type TransportConnectionStatus = 'idle' | 'connecting' | 'connected' | 'error';
+
+export interface TransportState {
+  readonly adapterName: string;
+  readonly status: TransportConnectionStatus;
+  readonly detail: string;
+}
+
+export interface NetworkMessageDTO {
+  readonly senderId: string;
+  readonly sequence: number;
+  readonly type: 'MOVE' | 'PDTL_RESET' | 'GAME_SYNC';
+  readonly payload: string;
+  readonly sentAtIso: string;
+}
+
+export interface INetworkTransport {
+  readonly adapterName: string;
+  sendMove(ctlAnNotation: string): void;
+  sendPositionSetup(pdtlString: string): void;
+  sendGameSync(initialPdtl: string, moves: readonly string[]): void;
+  subscribe(listener: (msg: NetworkMessageDTO) => void): () => void;
+  getState(): TransportState;
+  subscribeState(listener: (state: TransportState) => void): () => void;
+  disconnect(): void;
+}
+
+export interface EvaluatorWeights {
+  readonly version: string;
+  readonly material: Record<PieceType, number>;
+  readonly threeBishopBonus: number;
+  readonly centerControlBonusPerRing: number;
+  readonly mobilityWeight: number;
+}
+
+export interface IBatchEvaluator {
+  readonly backendName: string;
+  readonly weightsVersion: string;
+  evaluateBatch(states: readonly GameState[]): Promise<readonly number[]>;
+}

@@ -1,0 +1,117 @@
+# Guia per substituir la interfície del prototipus per la teva pròpia UI
+
+Aquesta guia està pensada per a desenvolupadors humans que vulguin construir la seva pròpia interfície gràfica (Canvas, WebGL, SVG propi, Three.js, React o un altre framework) aprofitant tot el motor de regles, notació, avaluació i xarxa de **C'escacs** sense reescriure lògica de negoci.
+
+---
+
+## 1. La regla d'or: què es queda i què es canvia
+
+L'arquitectura separa el projecte en quatre capes. Per canviar completament l'aspecte visual i els controls, **només cal substituir la Capa 4 (`src/infrastructure/` i el cablejat inicial a `src/App.tsx`)**:
+
+| Carpeta / Capa | S'ha de tocar? | Funció |
+| :--- | :---: | :--- |
+| `src/core/` (Domini) | **No** | Regles oficials de C'escacs (169 hexcacs, CTL, PDTL, CTL-AN, peons, cavalls, elefants, enrocs, promocions) |
+| `src/application/` (Casos d'ús) | **No** | `GameCoordinator` i definició dels ports (`IGamePresenter`, `INetworkTransport`, `IBatchEvaluator`) |
+| `src/adapters/` (Adaptadors) | **No** *(només si amplies dades visuals)* | `BoardPresenter`, controladors, avaluador CPU/CUDA i transports de xarxa (WebRTC, Bluetooth, WebSocket, Broadcast) |
+| `src/infrastructure/` i `src/App.tsx` | **Sí** | La teva UI del tauler, els teus formularis i el teu panell de connexió |
+
+---
+
+## 2. Què rep la teva interfície: `BoardViewModel`
+
+La teva UI **no llegeix mai directament l'estat intern del joc** (`GameState`). En lloc d'això, `BoardPresenter` li entrega un objecte immutable `BoardViewModel` (`src/application/ports.ts`) llest per dibuixar:
+
+### Dades principals del tauler
+- **`cells`**: Llista dels 169 hexcacs del tauler. Cada element (`BoardCellViewModel`) inclou:
+  - `key`: Coordenada CTL en text (ex. `"F14"`, `"E1"`, `"G27"`).
+  - `q` i `line`: Coordenades numèriques (`q` de `-7` a `+7`; `line` de `0` a `28`). Per convertir-les a píxels `(x, y)` pots fer servir la utilitat `ctlToPixel({ q, line }, hexSize)` de `src/core/hexCoords.ts` o la teva pròpia projecció.
+  - `colorIndex`: `0` (hexcac negre), `1` (hexcac blanc), `2` (hexcac de color, línia central `14`).
+  - `piece`: Si està ocupat, `{ color: 'w' | 'b', type: 'P' | 'E' | 'J' | 'N' | 'G' | 'R' | 'V' | 'D' | 'K' }`.
+  - Banderes visuals ja calculades: `isSelected`, `isLegalTarget`, `isLastMoveFrom`, `isLastMoveTo`, `isBestMoveFrom`, `isBestMoveTo`.
+
+### Estat de la partida i missatges
+- **`turn`** (`'w' | 'b'`) i **`turnLabel`** (`"White to move"` / `"Black to move"`).
+- **`moveNumber`**: Número de jugada actual.
+- **`isInCheck`**: `true` si el rei actiu està en escac.
+- **`statusMessage`** / **`errorMessage`**: Text informatiu o d'error de validació/sintaxi per mostrar a l'usuari.
+- **`moveLog`**: Llista de jugades fetes en format `CTL-AN`.
+- **`lastMoveNotation`**: Última jugada feta en `CTL-AN` (o `null` si encara no n'hi ha cap).
+- **`initialPdtl`**: Cadena `PDTL` inicial de la partida. És **`""` (buida)** si la partida va començar des de la posició oficial per defecte, o el `PDTL` inicial si es va partir d'una posició personalitzada.
+- **`isCustomInitialPosition`**: `true` si `initialPdtl !== ""`.
+- **`pdtlString`**: Estat complet actual en format `PDTL` (per mostrar-lo, copiar-lo o desar-lo).
+- **`transcriptText`**: Transcripció completa en text pla amb capçalera `[InitialPDTL "..."]` i jugades numerades.
+- **`gameArchiveJson`**: JSON llest per desar la partida (`{ format: "cescacs-game-v1", initialPdtl, moves, currentPdtl, savedAtIso }`).
+- **`emailDraft`**: Objecte `{ subject, body, mailtoHref }` llest per copiar o obrir al client de correu electrònic amb l'última jugada, el PDTL actual i la transcripció.
+
+### Controls especials de C'escacs
+- **`availableCastlings`**: Llista d'enrocs simples (`KRK-*`, `KRD-*`) i dobles (`KRR-*`) legals en la posició actual.
+- **`pendingPromotion`**: Quan hi ha una promoció pendent de triar peça (o una promoció forçada d'un peó que estava en espera `=&`), conté `{ from, to, options, isDelayed }`. La teva UI només ha de mostrar les opcions de `options`.
+- **`candidateMoves`**: Resultat de l'avaluació (`[{ move, scoreCentipawns, notation }]`) per pintar fletxes o rànquings de millors jugades.
+
+---
+
+## 3. Què envia la teva interfície: els Controladors
+
+La teva UI no executa mai regles ni modifica el tauler pel seu compte. Quan l'usuari interactua, simplement crida un mètode dels controladors (`src/adapters/controllers.ts`):
+
+### `BoardController` (interacció visual)
+- `boardController.handleHexClick({ q, line })`: En clicar o tocar un hexcac. El controlador decideix si selecciona la peça, mostra destins legals o completa una jugada/captura.
+- `boardController.handleConfirmPromotion(pieceType)`: Quan l'usuari escull una peça a `pendingPromotion.options`.
+- `boardController.handleCastling(code)`: Quan l'usuari prem un enroc concret (ex. `"KRD-DE"` o `"KRR-FGG"`).
+- `boardController.handleEvaluateBestMoves()`: Demana a l'`IBatchEvaluator` configurat (CPU o CUDA) que avaluï les jugades legals.
+
+### `TextCommandController` (entrada de text, email, posicions i partides)
+- `textController.submitMoveText(rawMove, { broadcast })`: Processa una jugada escrita en `CTL-AN` o copiada d'un email (accepta prefixos `1.` / `12...`, ex. `"1. E7-E13"`, `"JF6×G9"`, `"KRD-DE"`, `"F28=D"`). Per defecte `broadcast` és `true`.
+- `textController.applySetupText(pdtlRaw, broadcast)`: Valida i carrega una posició inicial en format `PDTL` (reiniciant l'historial i marcant `initialPdtl`).
+- `textController.loadGameText(rawArchive, broadcast)`: Analitza i reprodueix una partida completa des d'un JSON (`cescacs-game-v1`) o una transcripció `[InitialPDTL "..."]` + jugades.
+- `textController.loadGame(initialPdtl, moves, broadcast)`: Carrega i valida programàticament una posició inicial opcional (`""` per defecte) i una llista de jugades `CTL-AN`.
+- `textController.syncGameToPeer()`: Envia la partida activa completa (`GAME_SYNC`: `initialPdtl` + `moves`) al rival connectat per xarxa.
+
+---
+
+## 4. Connectar el teu propi panell de xarxa (Bluetooth / Wi-Fi LAN / WebSocket)
+
+Si substitueixes `src/infrastructure/NetworkPanel.tsx` per la teva pròpia UI de connexió, els adaptadors de `src/adapters/network/` exposen tot el que necessites:
+
+- **Canviar de canal en temps real**:
+  `switchableTransport.setTransport(transport)` on `transport` pot ser `webRtcTransport`, `bluetoothTransport`, `broadcastTransport` o `webSocketTransport`.
+- **Escoltar l'estat de la connexió**:
+  `switchableTransport.subscribeState((state) => ...)` retorna `{ adapterName, status: 'idle' | 'connecting' | 'connected' | 'error', detail }`.
+- **Operacions de cada transport**:
+  - **Wi-Fi LAN P2P (`webRtcTransport`)**: `createOfferToken()`, `acceptOfferAndCreateAnswer(offer)`, `acceptAnswerToken(answer)`, `disconnect()`.
+  - **Bluetooth LE (`bluetoothTransport`)**: `connect()`, `disconnect()` i `WebBluetoothNetworkTransport.isSupported()`.
+  - **Mateix navegador (`broadcastTransport`)**: `connect()`, `disconnect()`.
+  - **Relay WebSocket (`webSocketTransport`)**: `connect('ws://...')`, `disconnect()`.
+
+No cal fer res manualment per enviar o rebre jugades: `GameCoordinator` ja envia automàticament les jugades locals (`MOVE`), els canvis de posició (`PDTL_RESET`) i les partides carregades (`GAME_SYNC`), i valida totes les dades rebudes abans d'actualitzar el `BoardViewModel`. Si connectes dues pantalles després d'haver carregat o editat una partida localment, només cal cridar `textController.syncGameToPeer()`.
+
+---
+
+## 5. Passos pràctics per fer el canvi
+
+1. **Crea el teu component** (per exemple `src/infrastructure/MyBoardUI.tsx`) que rebi:
+   ```ts
+   interface MyBoardUIProps {
+     viewModel: BoardViewModel;
+     boardController: BoardController;
+     textController: TextCommandController;
+   }
+   ```
+2. **Substitueix `src/App.tsx`**:
+   - Mantén el bloc `useMemo` que crea `BoardPresenter`, `GameCoordinator`, `BoardController`, `TextCommandController`, els transports de xarxa i l'avaluador (`CpuReferenceEvaluator` o el teu bridge CUDA/servidor).
+   - Elimina les pestanyes de documentació (`ContextViewer`, `NotationDocsViewer`, la vista de capes) si vols una aplicació centrada únicament en el joc.
+   - Renderitza `<MyBoardUI ... />` quan `viewModel` estigui llest.
+3. **Comprova la compilació**:
+   Executa `npm run lint` (`tsc --noEmit`) i `npm run build` per assegurar que tots els tipus encaixen.
+
+---
+
+## 6. I si la meva UI necessita dades noves que no són al `BoardViewModel`?
+
+Si vols mostrar informació nova (per exemple: llista de peces capturades, rellotge per jugador, indicadors personalitzats o lletres de peces amb `[Redefine]`):
+
+1. Afegeix el camp necessari a `BoardViewModel` dins **`src/application/ports.ts`**.
+2. Calcula aquest camp a **`BoardPresenter.present(...)`** (`src/adapters/boardPresenter.ts`) a partir de `GameState`.
+3. Pinta'l al teu component de **`src/infrastructure/`**.
+
+D'aquesta manera la teva interfície continua sent purament visual, fàcil de mantenir i completament independent de les regles del joc i del motor d'avaluació.

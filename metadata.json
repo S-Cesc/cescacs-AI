@@ -1,0 +1,6 @@
+{
+  "name": "C'escacs Architecture Workspace",
+  "description": "Clean Architecture project blueprint, context specification, and interactive hexagonal chess prototype for C'escacs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

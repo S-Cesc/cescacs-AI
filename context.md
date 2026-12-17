@@ -1,0 +1,161 @@
+# C'escacs — Clean Architecture & Engineering Context
+
+This document captures the full architectural design, hardware utilization strategy, and self-learning evaluation pipeline for **C'escacs** (hexagonal chess).
+
+---
+
+## 1. System Requirements
+
+1. **Human Board Interaction (GUI)**: Visual hexagonal board supporting move input (click/drag), legal move highlighting, last-move trails, check indicators, and state rendering.
+2. **Text Input, Correspondence (Email) & Persistence**:
+   - Manual move input in `CTL-AN` (including numbered email lines) and ready-to-send email drafts (`subject`, `body`, `mailto:`).
+   - Custom initial board setup (via visual 169-hex editor or `PDTL` string) and save/load of standalone positions (`.pdtl`).
+   - Save/load of complete games (`cescacs-game-v1` JSON or `[InitialPDTL "..."]` transcript) storing optional `initialPdtl` (`""` when default) and all subsequent `CTL-AN` moves.
+3. **Two-Player Network Communication**: Synchronizing moves (`MOVE`), position setups (`PDTL_RESET`), and full loaded games (`GAME_SYNC`) between two remote players.
+4. **Next-Best-Move Evaluation Engine**: Tree search paired with position evaluation partially accelerated on **NVIDIA CUDA** for maximum throughput.
+5. **Self-Improving Heuristics**: Externalized evaluation heuristics that can be tuned or learned via self-play.
+6. **Target Workstation Hardware**: Dual-socket **Xeon CPUs**, **256 GB RAM** (note: if constrained to 256 MB, tables must be capped accordingly), and an **NVIDIA CUDA GPU**.
+
+---
+
+## 2. Clean Architecture (Ports & Adapters)
+
+All source code dependencies follow the **Dependency Rule**: outer layers depend on inner layers; the core game domain has **zero external dependencies** (no UI, no network, no CUDA).
+
+```text
++-------------------------------------------------------------------------+
+| LAYER 4: FRAMEWORKS & DRIVERS                                           |
+|  [Hex Canvas/UI]  [Text Box / CLI]  [WebSocket/WebRTC]  [NVIDIA CUDA]   |
++--------+-----------------+------------------+-----------------+---------+
+         |                 |                  |                 |
+         v                 v                  v                 v
++--------+-----------------+------------------+-----------------+---------+
+| LAYER 3: INTERFACE ADAPTERS                                             |
+|  [BoardController] [TextParserCtrl] [NetworkGateway]  [CudaBridge(FFI)] |
+|  [BoardPresenter]  [NotationDTOs]   [WireSerializer]  [PinnedBuffers]   |
++--------+-----------------+------------------+-----------------+---------+
+         |                 |                  |                 ^
+         |                 |                  |                 | (implements)
+         v                 v                  v                 |
++--------+-----------------+------------------+-----------------+---------+
+| LAYER 2: APPLICATION BUSINESS RULES (Use Cases & Ports)                 |
+|  Use Cases: SubmitMove, LoadSetupPosition, QueryLegalMoves,             |
+|             ReceiveOpponentMove, FindBestMoves                          |
+|  Ports:     <<IGamePresenter>>, <<INetworkTransport>>, <<IBatchEvaluator>> |
++------------------------------------+------------------------------------+
+                                     |
+                                     v
++------------------------------------+------------------------------------+
+| LAYER 1: DOMAIN (Enterprise Business Rules - Zero External Deps)        |
+|  [HexCoords (q,r,s)]  [GameState]  [RuleEngine / MoveGen]               |
+|  [C'escacs Notation Codec]  [Compact / Bitboard Representation]         |
++-------------------------------------------------------------------------+
+```
+
+### Layer 1: Domain (`core/`)
+- **Hexagonal Coordinate System (CTL & Axial)**:
+  - Official **169-hex regular hexagon** (8 hexes per side, 3 hex colors with colored center `F14`).
+  - **CTL Coordinates**: 15 columns (`P, T, A, B, C, D, E, F, G, H, I, K, L, X, Z`) × 29 transversal lines (`0..28`), preserving linear continuity across central column `F`. Even columns hold even lines; odd columns hold odd lines.
+  - **Piece Set**: 9 piece types — `P` (Pawn), `E` (Elephant/Halberdier), `J` (Bishop), `N` (Knight), `G` (Pegasus), `R` (Rook), `V` (Wyvern/Dragon), `D` (Queen), `K` (King), plus `[Redefine]` alias support.
+- **Entities**:
+  - `GameState`: Immutable snapshot of piece placements, active side (`w`/`b`), castling status (`RKRrkr`), en-passant/scornful target, halfmove clock, move number, and move history.
+  - `Move`: Origin CTL, destination CTL, piece type, captured piece, promotion (`=Piece` / `=&`), castling (`KRK`/`KRD`/`KRR`), and check indicators (`+`, `+∞`, `+^`, `++`, `#`).
+- **Rule Engine & Move Generator**: Computes legal moves, enforces pins and checks, and detects checkmate/stalemate. Uses a compact, cache-friendly board layout aligned with the GPU evaluator layout.
+- **Official Notation & Game Archive Codecs (`docs/notation.md`, `docs/email-and-games.md`)**:
+  - **CTL-AN / CTL-FAN**: Reversible Long Algebraic Notation (`<Piece?><Origin><-|×|*|@|@@><CapPiece?><Dest>[=Promo][Check]`).
+  - **PDTL (Position Description by Transversal Lines)**: 6-field position setup string (`/28:v/.../0:V/ w RKRrkr - 0 1`).
+  - **CTL-PGN**: Exchange format starting with `[Variant "C'escacs"]`, Seven Tag Roster, `[Redefine]`, `[PDTL]`, comments `{...}`, and variations `(...)`.
+  - **Game Archive & Email (`gameArchive.ts`)**: `cescacs-game-v1` JSON (`initialPdtl: ""` when starting from the default position + `moves[]`), `[InitialPDTL "..."]` text transcripts, and email correspondence drafts (`formatMoveForEmail`).
+
+### Layer 2: Application (`application/`)
+- **Use Cases**:
+  - `QueryAvailableMoves(ctlHex)`: Computes legal targets via `RuleEngine` and notifies `IGamePresenter`.
+  - `SubmitLocalMove(moveInput)`: Accepts moves from **either** GUI clicks or CTL-AN text/email input, validates legality, updates `GameState`, refreshes the presenter, and optionally dispatches via `INetworkTransport`.
+  - `SetupPositionFromText(pdtlString)`: Parses and validates a **PDTL** initial setup string, resets `GameState`, tracks `initialPdtl` (`""` if default), updates the presenter, and broadcasts `PDTL_RESET`.
+  - `LoadGame(initialPdtl, moves)` & `SyncGameToNetwork()`: Replays and validates a full saved game from its optional initial position (`""` if default), updates `BoardViewModel`, and broadcasts `GAME_SYNC` so both GUI and remote peers can continue playing immediately.
+  - `ApplyRemoteMove(ctlAnMove)`: Validates incoming network moves through `RuleEngine` before mutating state (never trusting remote peers blindly).
+  - `EvaluateBestMoves(budget)`: Orchestrates CPU search using `IBatchEvaluator` and reports ranked candidate moves + scores.
+- **Ports (Interfaces)**:
+  - `IGamePresenter`: Receives immutable `BoardViewModel` updates (including `initialPdtl`, `lastMoveNotation`, `emailDraft`, `transcriptText`, and `gameArchiveJson`).
+  - `INetworkTransport`: `sendMove()`, `sendPositionSetup()`, `sendGameSync()`, `subscribe()`.
+  - `IBatchEvaluator`: Evaluates a batch of `GameState` positions (implemented by CPU reference or CUDA GPU adapter).
+  - `ITranspositionTable` / `ITablebasePort`: Abstracts search cache and endgame lookups.
+
+### Layer 3: Interface Adapters (`adapters/`)
+- **BoardController**: Converts board clicks, promotion choices, and castling triggers into Application calls.
+- **TextCommandController**: Parses typed/email CTL-AN moves, PDTL setup strings, and saved game archives (`loadGameText`, `loadGame`, `syncGameToPeer`), surfacing algebraic/rule validation errors.
+- **BoardPresenter**: Implements `IGamePresenter`. **Separate artifact from BoardUI**—contains zero rendering code and outputs a pure `BoardViewModel` (occupied hexes, 3-color parity, highlighted legal targets, last-move trail, CTL-AN move log, `initialPdtl`, current PDTL, email draft, game archive JSON/transcript, evaluation score, error message).
+- **NetworkAdapters (`src/adapters/network/`)**: Implement `INetworkTransport` behind `SwitchableNetworkTransport`, handling `senderId`/sequence idempotency and compact JSON `NetworkMessageDTO` framing (`MOVE`, `PDTL_RESET`, `GAME_SYNC`) across `WebRtcLanTransport`, `WebBluetoothNetworkTransport`, `BroadcastNetworkTransport`, and `WebSocketNetworkTransport`.
+- **CudaEvaluatorAdapter**: Packs batches of `GameState` into flat Structure-of-Arrays (SoA) pinned host buffers across an FFI/IPC boundary and maps GPU scores back to domain types.
+
+### Layer 4: Frameworks & Drivers (`infrastructure/`)
+- **BoardUI (`HexBoardUI.tsx`, `PositionEditorBar.tsx`)**: Concrete SVG renderer + visual 169-hex custom initial position editor, email move controls, `.pdtl` position save/load, and full game archive save/load. Holds zero chess rules.
+- **Network Drivers & UI (`NetworkPanel.tsx` — see `docs/networking.md`)**:
+  - **Bluetooth**: `WebBluetoothNetworkTransport` (`navigator.bluetooth` GATT Central client with 20-byte chunked JSON framing; note browser GATT Central-only constraint and Chromium/Android requirement).
+  - **Same Local Network (Serverless Static Web)**: `WebRtcLanTransport` (`RTCPeerConnection` + `RTCDataChannel` with `iceServers: []` and manual Base64 SDP Offer-Answer exchange, zero server needed), plus `BroadcastNetworkTransport` (`BroadcastChannel`) for same-device tabs.
+  - **Optional LAN / Internet Relay**: `WebSocketNetworkTransport` (`ws://` / `wss://`).
+- **Hybrid CPU + NVIDIA CUDA Engine**:
+  - **CPU**: Tree search (Alpha-Beta / MCTS), move ordering, transposition table lookups.
+  - **CUDA**: Batched leaf-node evaluation (256–4,096 boards per launch) using pinned host memory (`cudaMallocHost`), double-buffered CUDA streams (`cudaStream_t`), and coalesced SoA memory access.
+
+---
+
+## 3. Presenter vs. Board UI Separation
+
+`BoardPresenter` (Layer 3) and `BoardUI` (Layer 4) are **two distinct artifacts**:
+- **`BoardPresenter`** is pure, framework-agnostic logic implementing `IGamePresenter`. It turns domain results into a `BoardViewModel` and can be unit-tested without any graphics context.
+- **`BoardUI`** is pure rendering/input code. It draws `BoardViewModel` onto pixels and passes raw `(x, y)` clicks or keyboard strings to Controllers.
+
+This makes it trivial to run a Web UI, a native desktop UI, a terminal text UI, or a headless test harness against the exact same presenter and domain rules. See `docs/custom-ui.md` for the step-by-step developer guide on replacing the prototype UI with a custom interface.
+
+---
+
+## 4. Heuristics Placement & Self-Learning Architecture
+
+Heuristics are treated as **externalized, versioned data** injected into an evaluation strategy—never hardcoded inside `RuleEngine` or `.cu` kernels:
+
+1. **Feature Semantics (`core/` / shared layout)**: Piece IDs (`P,E,J,N,G,R,V,D,K`), axial/CTL center distance (`F14`), hex-ring tables, king-zone attackers, mobility counts.
+2. **Weights Contract (`application/ports/`)**: `EvaluatorParameters` / `WeightsArtifact` (material weights, piece-square tables, NNUE/MLP weights, version hash).
+3. **Evaluators (`adapters/` + `infrastructure/`)**:
+   - **CPU Reference Evaluator**: Validates parity and runs unit tests without a GPU.
+   - **CUDA Kernel Evaluator**: Loads weights into `__constant__` or read-only GPU memory and evaluates batched positions in parallel.
+
+### Learning Pipeline (Headless Layer 4 Driver)
+
+- **Stage A — Texel Tuning**: Run headless self-play from diverse PDTL initial setup strings, collect quiet positions + game results (`3-0`, `0-3`, `1-1`, `2-1`, `1-2`), and optimize linear/feature weights via Adam/L-BFGS minimizing win-probability error.
+- **Stage B — TD-Leaf($\lambda$)**: Update shallow heuristic weights from the discrepancy between root evaluation and deeper principal-variation search scores.
+- **Stage C — NNUE / Neural Value+Policy**: Train a compact sparse-input network `(piece_type, color, ctl_hex_id)` on GPU over self-play replay buffers, then export quantized (`int8`/`fp16`) weights to the CUDA kernel.
+- **Promotion Gate (SPRT Arena)**: A headless match runner pits `weights_candidate` against `weights_current` across swapped colors and varied setups; new weights are promoted only upon passing a statistically significant Elo threshold (Sequential Probability Ratio Test).
+
+---
+
+## 5. Hardware Optimization (Dual Xeon + 256 GB RAM + NVIDIA CUDA)
+
+### Dual-Socket Xeon CPUs
+- **Lazy SMP / Tree-Parallel MCTS**: Saturate Xeon cores with parallel search threads while feeding leaf positions into a lock-free batch queue drained by dedicated GPU feeder threads.
+- **NUMA & PCIe Affinity**: Pin the GPU batcher thread and `cudaMallocHost` buffers to the **specific CPU socket physically wired to the GPU's PCIe slot** (`lstopo` / `numactl`) to avoid cross-socket UPI/QPI transfers. Use the second socket for concurrent headless self-play/arena workers or pondering.
+
+### 256 GB RAM
+- **Massive Lockless Transposition Table (32–128 GB)**: Zobrist-hashed `GameState` cache backed by **Linux HugePages (2 MB / 1 GB)** to eliminate TLB misses and avoid redundant GPU calls.
+- **In-Memory Endgame Tablebases & Opening Book**: Keep retrograde endgame tables and opening caches resident in RAM for instant exact lookups.
+- **Zero-Disk Learning Replay Buffer**: Store tens of millions of self-play positions directly in RAM for high-throughput GPU training mini-batches.
+- *(Note: If running on a literal 256 MB RAM machine instead of 256 GB, cap the Transposition Table to 64–128 MB and stream self-play data to disk.)*
+
+---
+
+## 6. Recommended Repository Layout
+
+```text
+cescacs/
+├── context.md                 # Architectural context & hardware specification
+├── docs/
+│   ├── notation.md            # Official C'escacs CTL, CTL-AN, PDTL & CTL-PGN specification
+│   ├── rules.md               # Official C'escacs piece, pawn, castling & scoring rules
+│   ├── networking.md          # Static web Bluetooth GATT, WebRTC LAN & WebSocket transports
+│   ├── email-and-games.md     # Email moves, custom initial setup, .pdtl & game archive formats
+│   └── custom-ui.md           # Human developer guide for replacing the prototype UI
+├── core/                      # Layer 1: Pure domain (HexCoords/CTL, GameState, RuleEngine, PDTL/CTL-AN, gameArchive)
+├── application/               # Layer 2: Use cases & ports (IGamePresenter, INetworkTransport, IBatchEvaluator)
+├── adapters/                  # Layer 3: Controllers, BoardPresenter, NetworkAdapters, CPU/CUDA Bridges
+└── infrastructure/            # Layer 4: HexBoardUI, PositionEditorBar, NetworkPanel, CPU Search, CUDA Kernels
+```
