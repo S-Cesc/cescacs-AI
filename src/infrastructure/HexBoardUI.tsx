@@ -20,6 +20,7 @@ interface HexBoardUIProps {
   viewModel: BoardViewModel;
   boardController: BoardController;
   textController: TextCommandController;
+  evaluatorPanelSlot: React.ReactNode;
   networkPanelSlot: React.ReactNode;
 }
 
@@ -69,6 +70,7 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
   viewModel,
   boardController,
   textController,
+  evaluatorPanelSlot,
   networkPanelSlot,
 }) => {
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('play');
@@ -871,49 +873,8 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
             </div>
           )}
 
-          {/* Tab 4: Move Evaluation Output */}
-          {workspaceTab === 'analysis' && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200">
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900">Next Best Moves</h3>
-                  <p className="text-xs text-slate-500 font-mono">IBatchEvaluator</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => boardController.handleEvaluateBestMoves()}
-                  className="px-3 py-1.5 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                >
-                  Evaluate
-                </button>
-              </div>
-
-              {viewModel.candidateMoves.length === 0 ? (
-                <p className="text-xs text-slate-500">
-                  Click Evaluate Moves to score legal moves using the injected evaluator strategy.
-                </p>
-              ) : (
-                <div className="divide-y divide-slate-100">
-                  {viewModel.candidateMoves.map((cand, idx) => (
-                    <div
-                      key={cand.notation}
-                      className="py-2 flex items-center justify-between text-xs font-mono"
-                    >
-                      <span className="text-slate-700">
-                        {idx + 1}. {cand.notation}
-                      </span>
-                      <span className="font-semibold text-teal-700 tabular-nums">
-                        {cand.scoreCentipawns >= 0
-                          ? `+${cand.scoreCentipawns}`
-                          : cand.scoreCentipawns}{' '}
-                        cp
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+          {/* Tab 4: Move Evaluation Output (CPU / NVIDIA CUDA SoA) */}
+          {workspaceTab === 'analysis' && evaluatorPanelSlot}
         </div>
 
         {networkPanelSlot}

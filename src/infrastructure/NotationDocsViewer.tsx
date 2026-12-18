@@ -1,18 +1,35 @@
 import React, { useState } from 'react';
 import { Check, Copy, Download } from 'lucide-react';
+import cudaInfraMarkdown from '../../docs/cuda-infrastructure.md?raw';
 import customUiMarkdown from '../../docs/custom-ui.md?raw';
 import emailAndGamesMarkdown from '../../docs/email-and-games.md?raw';
+import heuristicsMarkdown from '../../docs/heuristics-and-learning.md?raw';
 import networkingMarkdown from '../../docs/networking.md?raw';
 import notationMarkdown from '../../docs/notation.md?raw';
+import openingsEndgamesMarkdown from '../../docs/openings-and-endgames.md?raw';
 import rulesMarkdown from '../../docs/rules.md?raw';
 
-type DocTab = 'notation' | 'rules' | 'networking' | 'email-games' | 'custom-ui';
+type DocTab =
+  | 'notation'
+  | 'rules'
+  | 'networking'
+  | 'email-games'
+  | 'cuda'
+  | 'heuristics'
+  | 'openings-endgames'
+  | 'custom-ui';
 
 const DOC_MAP: Record<DocTab, { filename: string; content: string }> = {
   notation: { filename: 'notation.md', content: notationMarkdown },
   rules: { filename: 'rules.md', content: rulesMarkdown },
   networking: { filename: 'networking.md', content: networkingMarkdown },
   'email-games': { filename: 'email-and-games.md', content: emailAndGamesMarkdown },
+  cuda: { filename: 'cuda-infrastructure.md', content: cudaInfraMarkdown },
+  heuristics: { filename: 'heuristics-and-learning.md', content: heuristicsMarkdown },
+  'openings-endgames': {
+    filename: 'openings-and-endgames.md',
+    content: openingsEndgamesMarkdown,
+  },
   'custom-ui': { filename: 'custom-ui.md', content: customUiMarkdown },
 };
 
@@ -55,6 +72,9 @@ export const NotationDocsViewer: React.FC = () => {
                 ['rules', 'docs/rules.md'],
                 ['networking', 'docs/networking.md'],
                 ['email-games', 'docs/email-and-games.md'],
+                ['cuda', 'docs/cuda-infrastructure.md'],
+                ['heuristics', 'docs/heuristics-and-learning.md'],
+                ['openings-endgames', 'docs/openings-and-endgames.md'],
                 ['custom-ui', 'docs/custom-ui.md'],
               ] as const
             ).map(([key, label]) => (

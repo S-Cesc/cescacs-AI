@@ -4,6 +4,8 @@ import contextMarkdown from '../context.md?raw';
 import { BoardPresenter } from './adapters/boardPresenter';
 import { BoardController, TextCommandController } from './adapters/controllers';
 import { CpuReferenceEvaluator } from './adapters/cpuEvaluatorAdapter';
+import { CudaEvaluatorAdapter } from './adapters/cudaEvaluatorAdapter';
+import { SwitchableBatchEvaluator } from './adapters/switchableEvaluator';
 import { BroadcastNetworkTransport } from './adapters/network/broadcastTransport';
 import { SwitchableNetworkTransport } from './adapters/network/switchableTransport';
 import { WebBluetoothNetworkTransport } from './adapters/network/webBluetoothTransport';
@@ -14,6 +16,7 @@ import { GameCoordinator } from './application/useCases';
 import { INITIAL_CESCACS_PDTL } from './core/gameState';
 import { parsePdtl } from './core/notation';
 import { ContextViewer } from './infrastructure/ContextViewer';
+import { EvaluatorMode, EvaluatorPanel } from './infrastructure/EvaluatorPanel';
 import { HexBoardUI } from './infrastructure/HexBoardUI';
 import { NetworkPanel, TransportMode } from './infrastructure/NetworkPanel';
 import { NotationDocsViewer } from './infrastructure/NotationDocsViewer';
@@ -36,21 +39,22 @@ const ARCHITECTURE_LAYERS = [
   {
     layer: '03. Interface Adapters (src/adapters/)',
     files:
-      'boardPresenter.ts · controllers.ts · cpuEvaluatorAdapter.ts · network/{webRtcLan,webBluetooth,broadcast,webSocket}Transport.ts',
+      'boardPresenter.ts · controllers.ts · cpuEvaluatorAdapter.ts · cudaEvaluatorAdapter.ts · cudaSoaCodec.ts · switchableEvaluator.ts · network/*',
     summary:
-      'BoardPresenter converts domain state into BoardViewModel (separate from BoardUI). Network adapters implement INetworkTransport for serverless WebRTC LAN P2P, Web Bluetooth GATT, BroadcastChannel, and WebSocket.',
+      'BoardPresenter converts domain state into BoardViewModel. CpuReferenceEvaluator and CudaEvaluatorAdapter (SoA binary HTTP bridge) swap behind SwitchableBatchEvaluator; network adapters swap behind SwitchableNetworkTransport.',
   },
   {
-    layer: '04. Frameworks & Drivers (src/infrastructure/ + external)',
-    files: 'HexBoardUI.tsx · PositionEditorBar.tsx · NetworkPanel.tsx · ContextViewer.tsx · NotationDocsViewer.tsx',
+    layer: '04. Frameworks & Drivers (src/infrastructure/ + cuda/)',
+    files: 'HexBoardUI.tsx · PositionEditorBar.tsx · EvaluatorPanel.tsx · NetworkPanel.tsx · cuda/cescacs_eval.cu · cuda/cescacs_cuda_server.cpp',
     summary:
-      'Concrete 169-hex SVG board renderer, visual custom initial position editor, email/archive workflows, static-web Bluetooth/LAN pairing UI, CUDA/Xeon evaluation drivers, and headless self-play pipeline.',
+      'Concrete 169-hex SVG board renderer, visual custom initial position editor, email/archive workflows, static-web Bluetooth/LAN pairing UI, CUDA SoA GPU kernel + pinned-memory C++ HTTP server.',
   },
 ];
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('context');
   const [transportMode, setTransportMode] = useState<TransportMode>('webrtc');
+  const [evaluatorMode, setEvaluatorMode] = useState<EvaluatorMode>('cpu');
   const [viewModel, setViewModel] = useState<BoardViewModel | null>(null);
   const [networkLog, setNetworkLog] = useState<readonly NetworkMessageDTO[]>([]);
 
@@ -67,12 +71,14 @@ export default function App() {
     const switchableTransport = new SwitchableNetworkTransport(webRtcTransport);
 
     const presenter = new BoardPresenter((vm) => setViewModel(vm));
-    const evaluator = new CpuReferenceEvaluator();
+    const cpuEvaluator = new CpuReferenceEvaluator();
+    const cudaEvaluator = new CudaEvaluatorAdapter();
+    const switchableEvaluator = new SwitchableBatchEvaluator(cpuEvaluator);
     const coordinator = new GameCoordinator(
       parsed.state,
       presenter,
       switchableTransport,
-      evaluator
+      switchableEvaluator
     );
     const boardController = new BoardController(coordinator);
     const textController = new TextCommandController(coordinator);
@@ -84,6 +90,9 @@ export default function App() {
       bluetoothTransport,
       broadcastTransport,
       webSocketTransport,
+      cpuEvaluator,
+      cudaEvaluator,
+      switchableEvaluator,
       coordinator,
       boardController,
       textController,
@@ -127,6 +136,13 @@ export default function App() {
         wiring.switchableTransport.setTransport(wiring.webSocketTransport);
         break;
     }
+  };
+
+  const handleSelectEvaluatorMode = (mode: EvaluatorMode) => {
+    setEvaluatorMode(mode);
+    wiring.switchableEvaluator.setEvaluator(
+      mode === 'cuda' ? wiring.cudaEvaluator : wiring.cpuEvaluator
+    );
   };
 
   const handleDownloadContext = () => {
@@ -234,6 +250,15 @@ export default function App() {
             viewModel={viewModel}
             boardController={wiring.boardController}
             textController={wiring.textController}
+            evaluatorPanelSlot={
+              <EvaluatorPanel
+                mode={evaluatorMode}
+                onSelectMode={handleSelectEvaluatorMode}
+                cudaAdapter={wiring.cudaEvaluator}
+                candidateMoves={viewModel.candidateMoves}
+                onEvaluate={() => wiring.boardController.handleEvaluateBestMoves()}
+              />
+            }
             networkPanelSlot={
               <NetworkPanel
                 mode={transportMode}

@@ -98,9 +98,9 @@ No cal fer res manualment per enviar o rebre jugades: `GameCoordinator` ja envia
    }
    ```
 2. **Substitueix `src/App.tsx`**:
-   - Mantén el bloc `useMemo` que crea `BoardPresenter`, `GameCoordinator`, `BoardController`, `TextCommandController`, els transports de xarxa i l'avaluador (`CpuReferenceEvaluator` o el teu bridge CUDA/servidor).
+   - Mantén el bloc `useMemo` que crea `BoardPresenter`, `GameCoordinator`, `BoardController`, `TextCommandController`, els transports de xarxa (`SwitchableNetworkTransport`) i el selector d'avaluador (`SwitchableBatchEvaluator` amb `CpuReferenceEvaluator` i `CudaEvaluatorAdapter`; consulta `docs/cuda-infrastructure.md`).
    - Elimina les pestanyes de documentació (`ContextViewer`, `NotationDocsViewer`, la vista de capes) si vols una aplicació centrada únicament en el joc.
-   - Renderitza `<MyBoardUI ... />` quan `viewModel` estigui llest.
+   - Renderitza `<MyBoardUI ... />` (reutilitzant o substituint `EvaluatorPanel.tsx` i `NetworkPanel.tsx`) quan `viewModel` estigui llest.
 3. **Comprova la compilació**:
    Executa `npm run lint` (`tsc --noEmit`) i `npm run build` per assegurar que tots els tipus encaixen.
 

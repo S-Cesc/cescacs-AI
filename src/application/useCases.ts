@@ -376,22 +376,28 @@ export class GameCoordinator {
     }
 
     const nextStates = legalMoves.map((m) => applyMoveUnchecked(this.state, m));
-    const scores = await this.evaluator.evaluateBatch(nextStates);
+    try {
+      const scores = await this.evaluator.evaluateBatch(nextStates);
 
-    const sideMultiplier = this.state.turn === 'w' ? 1 : -1;
-    const ranked = legalMoves
-      .map((move, i) => ({
-        move,
-        scoreCentipawns: Math.round(scores[i] * sideMultiplier),
-        notation: formatCtlAnMove(move),
-      }))
-      .sort((a, b) => b.scoreCentipawns - a.scoreCentipawns)
-      .slice(0, topN);
+      const sideMultiplier = this.state.turn === 'w' ? 1 : -1;
+      const ranked = legalMoves
+        .map((move, i) => ({
+          move,
+          scoreCentipawns: Math.round(scores[i] * sideMultiplier),
+          notation: formatCtlAnMove(move),
+        }))
+        .sort((a, b) => b.scoreCentipawns - a.scoreCentipawns)
+        .slice(0, topN);
 
-    this.candidateMoves = ranked;
-    this.errorMessage = null;
-    this.statusMessage = `Evaluated ${legalMoves.length} moves via ${this.evaluator.backendName} (${this.evaluator.weightsVersion}).`;
-    this.publish();
+      this.candidateMoves = ranked;
+      this.errorMessage = null;
+      this.statusMessage = `Evaluated ${legalMoves.length} moves via ${this.evaluator.backendName} (${this.evaluator.weightsVersion}).`;
+      this.publish();
+    } catch (err) {
+      this.candidateMoves = [];
+      this.errorMessage = err instanceof Error ? err.message : 'Batch evaluation failed.';
+      this.publish();
+    }
   }
 
   private getAvailableCastlings(): AvailableCastlingViewModel[] {

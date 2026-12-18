@@ -64,6 +64,21 @@ Includes the official 169-hex CTL rule engine, `CTL-AN` / `PDTL` notation codecs
 - **Custom Initial Position & `.pdtl` Persistence** (**Setup Position** button & **Position** tab): Edit positions visually on the 169-hex board or via `PDTL` text strings, and save/load standalone `.pdtl` position files.
 - **Full Game Save / Load** (**Game File** tab): Save and reload full games in JSON (`cescacs-game-v1`, with `initialPdtl: ""` when starting from the default position) or `[InitialPDTL "..."]` plain-text transcripts, and immediately continue playing on both GUI and remote interfaces.
 - **Multiplayer Sync** (**Multiplayer Network** panel): Pair via WebRTC LAN P2P, Bluetooth LE GATT, Same-Browser Tabs (`BroadcastChannel`), or an optional WebSocket relay, and synchronize moves (`MOVE`), position setups (`PDTL_RESET`), and loaded games (`GAME_SYNC`).
+- **CPU / NVIDIA CUDA Batch Evaluation** (**Analysis** tab): Switch at runtime between the local CPU Reference evaluator and the **NVIDIA CUDA (SoA)** worker (`src/adapters/cudaEvaluatorAdapter.ts` + `cuda/cescacs_cuda_server`).
+
+---
+
+## Optional: Building & Running the Native CUDA Evaluator
+
+On a workstation with an NVIDIA GPU (including **GTX 1060 6GB** `sm_61` with CUDA 11.x/12.x, plus embedded PTX for automatic forward-compatibility on newer RTX GPUs):
+
+```bash
+cd cuda
+make
+./cescacs_cuda_server 8787
+```
+
+After upgrading to a newer GPU, run `make clean && make GPU_ARCH=native` to emit native SASS for the new card. Then open **Hex Prototype → Analysis**, choose **NVIDIA CUDA (SoA)**, verify `/health` (`http://127.0.0.1:8787`), and click **Evaluate**. See `docs/cuda-infrastructure.md` for Dual-Xeon NUMA pinning and the binary `CESC` SoA wire specification.
 
 ---
 
@@ -73,15 +88,24 @@ Includes the official 169-hex CTL rule engine, `CTL-AN` / `PDTL` notation codecs
 .
 ├── README.md                  # Quickstart & commands to run the prototype
 ├── context.md                 # Full Clean Architecture, CUDA/Xeon & self-learning spec
+├── cuda/                      # Native C++17 / CUDA SoA kernel & HTTP bridge daemon
+│   ├── cescacs_soa.h          # Binary CESC packet & weights wire layout
+│   ├── cescacs_eval.cu        # Coalesced SoA GPU kernel & double-buffered pinned memory
+│   ├── cescacs_cuda_server.cpp# Standalone POSIX HTTP server (/health, /evaluate-batch)
+│   ├── Makefile
+│   └── CMakeLists.txt
 ├── docs/
 │   ├── rules.md               # Official C'escacs piece, pawn, castling & scoring rules
 │   ├── notation.md            # Official CTL coordinates, CTL-AN, PDTL & CTL-PGN spec
 │   ├── networking.md          # Static-web WebRTC LAN, Bluetooth LE & WebSocket transport spec
 │   ├── email-and-games.md     # Email correspondence, custom setup, .pdtl & game archive formats
+│   ├── cuda-infrastructure.md # CUDA SoA kernel, binary protocol & NUMA workstation guide
+│   ├── heuristics-and-learning.md # Heuristic weights, initial values & self-learning pipeline
+│   ├── openings-and-endgames.md # Opening book, Zobrist keys & endgame tablebases spec
 │   └── custom-ui.md           # Developer guide (Catalan) for replacing the prototype UI
 └── src/
     ├── core/                  # Layer 1: Pure domain & rules (zero external dependencies)
     ├── application/           # Layer 2: GameCoordinator & ports
-    ├── adapters/              # Layer 3: BoardPresenter, controllers, evaluators & network adapters
+    ├── adapters/              # Layer 3: BoardPresenter, controllers, CPU/CUDA SoA & network adapters
     └── infrastructure/        # Layer 4: Prototype React SVG UI, editors & viewers
 ```

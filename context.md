@@ -112,13 +112,13 @@ This makes it trivial to run a Web UI, a native desktop UI, a terminal text UI, 
 
 ## 4. Heuristics Placement & Self-Learning Architecture
 
-Heuristics are treated as **externalized, versioned data** injected into an evaluation strategy—never hardcoded inside `RuleEngine` or `.cu` kernels:
+Heuristics are treated as **externalized, versioned data** (`EvaluatorWeights`) injected into an evaluation strategy—never hardcoded inside `RuleEngine` or `.cu` kernels (see `docs/heuristics-and-learning.md`):
 
-1. **Feature Semantics (`core/` / shared layout)**: Piece IDs (`P,E,J,N,G,R,V,D,K`), axial/CTL center distance (`F14`), hex-ring tables, king-zone attackers, mobility counts.
-2. **Weights Contract (`application/ports/`)**: `EvaluatorParameters` / `WeightsArtifact` (material weights, piece-square tables, NNUE/MLP weights, version hash).
-3. **Evaluators (`adapters/` + `infrastructure/`)**:
-   - **CPU Reference Evaluator**: Validates parity and runs unit tests without a GPU.
-   - **CUDA Kernel Evaluator**: Loads weights into `__constant__` or read-only GPU memory and evaluates batched positions in parallel.
+1. **Feature Semantics (`core/` / shared layout)**: Piece IDs (`P,E,J,N,G,R,V,D,K`), axial/CTL center distance (`F14`), hex-ring tables, 3-color bishop masks (`line % 3`), mobility counts.
+2. **Weights Contract & Initial Baseline (`application/ports.ts`, `adapters/cpuEvaluatorAdapter.ts`)**: `EvaluatorWeights` (`DEFAULT_HEURISTIC_WEIGHTS`, version `weights-v2-official-cescacs`) starts from official C'escacs piece values in centipawns (`K:20000, D:1600, V:1500, R:1000, G:800, N:400, J:300, E:200, P:100`), `threeBishopBonus: 100`, `centerControlBonusPerRing: 10` (up to `+70` cp at `F14`), and `mobilityWeight: 2`.
+3. **Evaluators (`adapters/` + `cuda/`)**:
+   - **CPU Reference Evaluator (`CpuReferenceEvaluator`)**: Validates parity and runs unit tests without a GPU.
+   - **CUDA Kernel Evaluator (`CudaEvaluatorAdapter` + `cescacs_eval.cu`)**: Transfers `EvaluatorWeightsWire` dynamically in every `CESC` SoA batch into `__constant__` GPU memory so new learned weights take effect without recompiling `.cu` code.
 
 ### Learning Pipeline (Headless Layer 4 Driver)
 
@@ -137,7 +137,7 @@ Heuristics are treated as **externalized, versioned data** injected into an eval
 
 ### 256 GB RAM
 - **Massive Lockless Transposition Table (32–128 GB)**: Zobrist-hashed `GameState` cache backed by **Linux HugePages (2 MB / 1 GB)** to eliminate TLB misses and avoid redundant GPU calls.
-- **In-Memory Endgame Tablebases & Opening Book**: Keep retrograde endgame tables and opening caches resident in RAM for instant exact lookups.
+- **In-Memory Endgame Tablebases & Opening Book**: Keep retrograde endgame tables (`ITablebasePort`, scoring `3-0 > 2-1 > 1-1 > 1-2 > 0-3`) and Zobrist-indexed opening caches (`IOpeningBookPort`) resident in RAM for instant exact lookups (see `docs/openings-and-endgames.md`).
 - **Zero-Disk Learning Replay Buffer**: Store tens of millions of self-play positions directly in RAM for high-throughput GPU training mini-batches.
 - *(Note: If running on a literal 256 MB RAM machine instead of 256 GB, cap the Transposition Table to 64–128 MB and stream self-play data to disk.)*
 
@@ -147,15 +147,26 @@ Heuristics are treated as **externalized, versioned data** injected into an eval
 
 ```text
 cescacs/
+├── README.md                  # Quickstart & prototype run instructions
 ├── context.md                 # Architectural context & hardware specification
 ├── docs/
 │   ├── notation.md            # Official C'escacs CTL, CTL-AN, PDTL & CTL-PGN specification
 │   ├── rules.md               # Official C'escacs piece, pawn, castling & scoring rules
 │   ├── networking.md          # Static web Bluetooth GATT, WebRTC LAN & WebSocket transports
 │   ├── email-and-games.md     # Email moves, custom initial setup, .pdtl & game archive formats
+│   ├── cuda-infrastructure.md # CUDA SoA binary protocol, GPU kernel & NUMA deployment guide
+│   ├── heuristics-and-learning.md # Heuristic weights management, initial values & self-learning
+│   ├── openings-and-endgames.md # Opening book, Zobrist transpositions & endgame tablebases
 │   └── custom-ui.md           # Human developer guide for replacing the prototype UI
-├── core/                      # Layer 1: Pure domain (HexCoords/CTL, GameState, RuleEngine, PDTL/CTL-AN, gameArchive)
-├── application/               # Layer 2: Use cases & ports (IGamePresenter, INetworkTransport, IBatchEvaluator)
-├── adapters/                  # Layer 3: Controllers, BoardPresenter, NetworkAdapters, CPU/CUDA Bridges
-└── infrastructure/            # Layer 4: HexBoardUI, PositionEditorBar, NetworkPanel, CPU Search, CUDA Kernels
+├── cuda/                      # Native C++17 / CUDA evaluation server & kernel
+│   ├── cescacs_soa.h          # Binary CESC SoA packet & weight wire structs
+│   ├── cescacs_eval.cu        # Coalesced SoA GPU kernel, __constant__ tables & pinned buffers
+│   ├── cescacs_cuda_server.cpp# Standalone POSIX HTTP/1.1 + CORS server (/health, /evaluate-batch)
+│   ├── Makefile               # nvcc build script
+│   └── CMakeLists.txt         # CMake CUDA build configuration
+└── src/
+    ├── core/                  # Layer 1: Pure domain (HexCoords/CTL, GameState, RuleEngine, PDTL/CTL-AN, gameArchive)
+    ├── application/           # Layer 2: Use cases & ports (IGamePresenter, INetworkTransport, IBatchEvaluator)
+    ├── adapters/              # Layer 3: Controllers, BoardPresenter, NetworkAdapters, CudaSoaCodec, CudaEvaluatorAdapter
+    └── infrastructure/        # Layer 4: HexBoardUI, PositionEditorBar, EvaluatorPanel, NetworkPanel
 ```

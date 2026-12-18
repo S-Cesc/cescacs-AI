@@ -29,12 +29,14 @@ export function formatCtlAnMove(move: Move): string {
       : '';
 
   if (move.isTripleFirstHexEnPassant) {
-    return `${piecePrefix}${origin}@@${dest}${promoSuffix}`;
+    return `${origin}@@${dest}`;
   }
-  if (move.isEnPassant || move.isScornfulCapture) {
-    const capPrefix =
-      move.captured && move.captured.type !== 'P' ? move.captured.type : '';
-    return `${piecePrefix}${origin}@${capPrefix}${dest}${promoSuffix}`;
+  if (move.isEnPassant) {
+    return `${origin}@${dest}`;
+  }
+  if (move.isScornfulCapture) {
+    // Scornful pawn capture can rarely reach a flank promotion hex (e.g. I23@K24=D)
+    return `${origin}@${dest}${promoSuffix}`;
   }
   if (move.captured) {
     const capPrefix = move.captured.type === 'P' ? '' : move.captured.type;
