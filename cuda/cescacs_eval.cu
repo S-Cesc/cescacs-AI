@@ -16,9 +16,13 @@ __constant__ int32_t d_material[10]; // index 0 = 0, indices 1..9 = P..K
 __constant__ int32_t d_three_bishop_bonus;
 __constant__ int32_t d_center_bonus_per_ring;
 __constant__ int32_t d_mobility_weight;
+__constant__ int32_t d_king_mobility_weight;
+__constant__ int32_t d_own_court_weight;
+__constant__ int32_t d_soft_pin_penalty_weight;
 
 __constant__ uint8_t d_hex_color[NUM_HEXES];    // 0, 1, or 2 (line % 3)
 __constant__ uint8_t d_hex_dist_f14[NUM_HEXES]; // hexDistance(F14, coord)
+__constant__ uint8_t d_hex_line[NUM_HEXES];     // CTL transversal line 0..28
 
 inline bool isValidCtlHexHost(int q, int line) {
   if (q < -7 || q > 7) return false;
@@ -32,6 +36,7 @@ void initHexLookupConstants() {
   std::call_once(once, []() {
     uint8_t colors[NUM_HEXES]{};
     uint8_t dists[NUM_HEXES]{};
+    uint8_t lines[NUM_HEXES]{};
     uint32_t idx = 0;
 
     // Exact same traversal order as generateCescacsBoard() in src/core/hexCoords.ts
@@ -44,6 +49,7 @@ void initHexLookupConstants() {
           int dl = std::abs(line - 14);
           int extra = dl > dq ? (dl - dq) / 2 : 0;
           dists[idx] = static_cast<uint8_t>(dq + extra);
+          lines[idx] = static_cast<uint8_t>(line);
           ++idx;
         }
       }
@@ -51,12 +57,16 @@ void initHexLookupConstants() {
 
     cudaMemcpyToSymbol(d_hex_color, colors, sizeof(colors));
     cudaMemcpyToSymbol(d_hex_dist_f14, dists, sizeof(dists));
+    cudaMemcpyToSymbol(d_hex_line, lines, sizeof(lines));
   });
 }
 
 __global__ void cescacsEvalKernel(
     const uint8_t* __restrict__ turns,
     const uint16_t* __restrict__ mobilityCounts,
+    const int16_t* __restrict__ kingMobilityDiff,
+    const int16_t* __restrict__ ownCourtDiff,
+    const int16_t* __restrict__ softPinDiff,
     const uint8_t* __restrict__ hexPlanes,
     int32_t* __restrict__ outScores,
     uint32_t batchSize,
@@ -69,6 +79,7 @@ __global__ void cescacsEvalKernel(
   uint8_t whiteBishopColors = 0;
   uint8_t blackBishopColors = 0;
   int32_t pseudoMobilityEstimate = 0;
+  int32_t ownCourtProxy = 0;
 
   // Coalesced SoA pass: all 32 threads in a warp read consecutive bytes at hex h
   #pragma unroll 4
@@ -96,10 +107,17 @@ __global__ void cescacsEvalKernel(
       }
     }
 
-    // Fast fallback mobility heuristic if host did not pass exact legal move count
+    // Fast GPU-only proxy when host did not pass exact topological features (flags == 0)
     if ((flags & 1U) == 0U) {
       static constexpr int32_t kMobilityProxy[10] = {0, 2, 4, 8, 9, 14, 12, 18, 24, 6};
       pseudoMobilityEstimate += sign * kMobilityProxy[piece];
+
+      const uint8_t line = d_hex_line[h];
+      if (line <= 8) {
+        ownCourtProxy += isBlack ? -2 : 1; // White's court
+      } else if (line >= 20) {
+        ownCourtProxy += isBlack ? -1 : 2; // Black's court (White invasion = +2 for White)
+      }
     }
   }
 
@@ -109,8 +127,12 @@ __global__ void cescacsEvalKernel(
   if ((flags & 1U) != 0U) {
     const int32_t turnSign = (turns[tid] == 0) ? 1 : -1;
     score += turnSign * static_cast<int32_t>(mobilityCounts[tid]) * d_mobility_weight;
+    score += static_cast<int32_t>(kingMobilityDiff[tid]) * d_king_mobility_weight;
+    score += static_cast<int32_t>(ownCourtDiff[tid]) * d_own_court_weight;
+    score += static_cast<int32_t>(softPinDiff[tid]) * d_soft_pin_penalty_weight;
   } else {
     score += (pseudoMobilityEstimate / 4) * d_mobility_weight;
+    score += ownCourtProxy * d_own_court_weight;
   }
 
   outScores[tid] = score;
@@ -128,6 +150,9 @@ struct CudaEvaluatorContext::Impl {
   int32_t* h_pinnedOut[2]{nullptr, nullptr};
   uint8_t* d_turns = nullptr;
   uint16_t* d_mobility = nullptr;
+  int16_t* d_kingMobilityDiff = nullptr;
+  int16_t* d_ownCourtDiff = nullptr;
+  int16_t* d_softPinDiff = nullptr;
   uint8_t* d_hexPlanes = nullptr;
   int32_t* d_scores = nullptr;
 
@@ -178,6 +203,9 @@ struct CudaEvaluatorContext::Impl {
     }
     if (d_turns) { cudaFree(d_turns); d_turns = nullptr; }
     if (d_mobility) { cudaFree(d_mobility); d_mobility = nullptr; }
+    if (d_kingMobilityDiff) { cudaFree(d_kingMobilityDiff); d_kingMobilityDiff = nullptr; }
+    if (d_ownCourtDiff) { cudaFree(d_ownCourtDiff); d_ownCourtDiff = nullptr; }
+    if (d_softPinDiff) { cudaFree(d_softPinDiff); d_softPinDiff = nullptr; }
     if (d_hexPlanes) { cudaFree(d_hexPlanes); d_hexPlanes = nullptr; }
     if (d_scores) { cudaFree(d_scores); d_scores = nullptr; }
     capacityPitch = 0;
@@ -188,7 +216,7 @@ struct CudaEvaluatorContext::Impl {
     releaseBuffers();
 
     const size_t maxInputBytes =
-        requiredPitch * (1 + sizeof(uint16_t) + NUM_HEXES);
+        requiredPitch * (1 + 4 * sizeof(uint16_t) + NUM_HEXES);
     const size_t maxOutputBytes = requiredPitch * sizeof(int32_t);
 
     for (int i = 0; i < 2; ++i) {
@@ -202,6 +230,9 @@ struct CudaEvaluatorContext::Impl {
 
     if (cudaMalloc(&d_turns, requiredPitch * sizeof(uint8_t)) != cudaSuccess ||
         cudaMalloc(&d_mobility, requiredPitch * sizeof(uint16_t)) != cudaSuccess ||
+        cudaMalloc(&d_kingMobilityDiff, requiredPitch * sizeof(int16_t)) != cudaSuccess ||
+        cudaMalloc(&d_ownCourtDiff, requiredPitch * sizeof(int16_t)) != cudaSuccess ||
+        cudaMalloc(&d_softPinDiff, requiredPitch * sizeof(int16_t)) != cudaSuccess ||
         cudaMalloc(&d_hexPlanes, requiredPitch * NUM_HEXES) != cudaSuccess ||
         cudaMalloc(&d_scores, requiredPitch * sizeof(int32_t)) != cudaSuccess) {
       std::snprintf(initError, sizeof(initError), "cudaMalloc device allocation failed");
@@ -268,7 +299,7 @@ BatchEvalResult CudaEvaluatorContext::evaluatePacket(
   std::memcpy(&hdr, packetBytes, sizeof(hdr));
   if (hdr.magic != PACKET_MAGIC || hdr.version != PACKET_VERSION || hdr.numHexes != NUM_HEXES) {
     res.ok = false;
-    std::snprintf(res.error, sizeof(res.error), "Invalid CESC magic/version/hexes");
+    std::snprintf(res.error, sizeof(res.error), "Invalid CESC magic/version/hexes (expected v2)");
     return res;
   }
   if (hdr.batchSize == 0) {
@@ -283,13 +314,17 @@ BatchEvalResult CudaEvaluatorContext::evaluatePacket(
 
   const size_t turnsBytes = static_cast<size_t>(hdr.pitch) * sizeof(uint8_t);
   const size_t mobBytes = static_cast<size_t>(hdr.pitch) * sizeof(uint16_t);
+  const size_t kingMobBytes = static_cast<size_t>(hdr.pitch) * sizeof(int16_t);
+  const size_t courtBytes = static_cast<size_t>(hdr.pitch) * sizeof(int16_t);
+  const size_t pinBytes = static_cast<size_t>(hdr.pitch) * sizeof(int16_t);
   const size_t planesBytes = static_cast<size_t>(hdr.pitch) * NUM_HEXES;
   const size_t expectedTotal =
-      sizeof(PacketHeader) + sizeof(EvaluatorWeightsWire) + turnsBytes + mobBytes + planesBytes;
+      sizeof(PacketHeader) + sizeof(EvaluatorWeightsWire) +
+      turnsBytes + mobBytes + kingMobBytes + courtBytes + pinBytes + planesBytes;
 
   if (packetSize < expectedTotal) {
     res.ok = false;
-    std::snprintf(res.error, sizeof(res.error), "Packet smaller than expected SoA payload");
+    std::snprintf(res.error, sizeof(res.error), "Packet smaller than expected SoA v2 payload");
     return res;
   }
 
@@ -308,6 +343,9 @@ BatchEvalResult CudaEvaluatorContext::evaluatePacket(
   cudaMemcpyToSymbol(d_three_bishop_bonus, &weights.threeBishopBonus, sizeof(int32_t));
   cudaMemcpyToSymbol(d_center_bonus_per_ring, &weights.centerControlBonusPerRing, sizeof(int32_t));
   cudaMemcpyToSymbol(d_mobility_weight, &weights.mobilityWeight, sizeof(int32_t));
+  cudaMemcpyToSymbol(d_king_mobility_weight, &weights.kingMobilityWeight, sizeof(int32_t));
+  cudaMemcpyToSymbol(d_own_court_weight, &weights.ownCourtControlWeight, sizeof(int32_t));
+  cudaMemcpyToSymbol(d_soft_pin_penalty_weight, &weights.softPinPenaltyWeight, sizeof(int32_t));
 
   const int slot = impl_->activeStream;
   impl_->activeStream ^= 1;
@@ -315,17 +353,24 @@ BatchEvalResult CudaEvaluatorContext::evaluatePacket(
 
   const uint8_t* payloadPtr =
       packetBytes + sizeof(PacketHeader) + sizeof(EvaluatorWeightsWire);
-  const size_t payloadBytes = turnsBytes + mobBytes + planesBytes;
+  const size_t payloadBytes =
+      turnsBytes + mobBytes + kingMobBytes + courtBytes + pinBytes + planesBytes;
   std::memcpy(impl_->h_pinnedIn[slot], payloadPtr, payloadBytes);
 
   const uint8_t* pinnedTurns = impl_->h_pinnedIn[slot];
   const uint8_t* pinnedMob = pinnedTurns + turnsBytes;
-  const uint8_t* pinnedPlanes = pinnedMob + mobBytes;
+  const uint8_t* pinnedKingMob = pinnedMob + mobBytes;
+  const uint8_t* pinnedCourt = pinnedKingMob + kingMobBytes;
+  const uint8_t* pinnedPin = pinnedCourt + courtBytes;
+  const uint8_t* pinnedPlanes = pinnedPin + pinBytes;
 
   const auto t0 = std::chrono::steady_clock::now();
 
   cudaMemcpyAsync(impl_->d_turns, pinnedTurns, turnsBytes, cudaMemcpyHostToDevice, stream);
   cudaMemcpyAsync(impl_->d_mobility, pinnedMob, mobBytes, cudaMemcpyHostToDevice, stream);
+  cudaMemcpyAsync(impl_->d_kingMobilityDiff, pinnedKingMob, kingMobBytes, cudaMemcpyHostToDevice, stream);
+  cudaMemcpyAsync(impl_->d_ownCourtDiff, pinnedCourt, courtBytes, cudaMemcpyHostToDevice, stream);
+  cudaMemcpyAsync(impl_->d_softPinDiff, pinnedPin, pinBytes, cudaMemcpyHostToDevice, stream);
   cudaMemcpyAsync(impl_->d_hexPlanes, pinnedPlanes, planesBytes, cudaMemcpyHostToDevice, stream);
 
   constexpr uint32_t kThreads = 256;
@@ -333,6 +378,9 @@ BatchEvalResult CudaEvaluatorContext::evaluatePacket(
   cescacsEvalKernel<<<blocks, kThreads, 0, stream>>>(
       impl_->d_turns,
       impl_->d_mobility,
+      impl_->d_kingMobilityDiff,
+      impl_->d_ownCourtDiff,
+      impl_->d_softPinDiff,
       impl_->d_hexPlanes,
       impl_->d_scores,
       hdr.batchSize,

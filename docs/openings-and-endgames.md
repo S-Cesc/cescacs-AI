@@ -16,12 +16,16 @@ Aquest document defineix l'arquitectura per gestionar **llibres d'obertures** (*
 
 ## 2. Gestió de les Obertures (*Opening Book*)
 
-### Identificació i transposicions (Hashing Zobrist sobre 169 hexcacs)
-Per suportar transposicions d'ordre de jugades, el llibre d'obertures indexa posicions mitjançant una clau **Zobrist de 64 bits** calculada sobre:
-- `169 × 18` claus aleatòries (9 tipus de peça × 2 colors × 169 hexcacs CTL).
-- Torn actiu (`w` / `b`).
-- Drets vigents d'enroc i salt del rei (`RKRrkr`).
-- Hexcac objectiu de captura al pas (`@` / `@@`) o de peó esquiu.
+### Identificació i transposicions (Hashing Zobrist sobre els camps 1–4 del PDTL)
+Efectivament, tota la informació necessària per identificar una posició ja és continguda als **4 primers camps del `PDTL`** (excloent-ne deliberadament el `halfmoveClock` i el `moveNumber` perquè dues seqüències de jugades diferents que arriben a la mateixa posició en un nombre diferent de jugades segueixin coincidint com a transposició).
+
+Per evitar construir i analitzar cadenes `PDTL` a cada node de la cerca, el llibre d'obertures i la *Transposition Table* calculen una **clau Zobrist de 64 bits** combinant mitjançant `XOR` quatre conjunts de claus aleatòries equivalents als camps 1–4 del `PDTL`:
+- **Posició de les peces (camp 1 del PDTL)**: taula de `169 × 18` claus aleatòries (9 tipus de peça × 2 colors × 169 hexcacs CTL).
+- **Torn actiu (camp 2)**: `1` clau aleatòria (aplicada quan juguen Negres).
+- **Drets d'enroc i salt del rei (camp 3, `RKRrkr`)**: `6` claus aleatòries (una per cada bandera vigent: `QR, K, KR` de Blanques i `qr, k, kr` de Negres).
+- **Hexcac objectiu de captura al pas (`@` / `@@`) o de peó esquiu (camp 4)**: claus per l'hexcac i línia creuada activa (quan un moviment legal d'aquest tipus és possible).
+
+Aquesta definició permet obtenir **exactament la mateixa clau de 64 bits** tant quan es carrega una entrada des d'un `PDTL` (en construir o consultar el llibre d'obertures) com quan s'actualitza incrementalment en $O(1)$ amb pocs `XOR` (`^=`) durant la cerca a la CPU.
 
 ### Construcció i fonts del llibre
 - **Importació**: A partir de partides arxivades en format `CTL-PGN` (`[Variant "C'escacs"]`, `[PDTL "..."]`) o JSON (`cescacs-game-v1` quan `initialPdtl === ""`), així com de partides generades per *self-play*.

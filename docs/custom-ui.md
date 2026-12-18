@@ -59,6 +59,8 @@ La teva UI no executa mai regles ni modifica el tauler pel seu compte. Quan l'us
 - `boardController.handleConfirmPromotion(pieceType)`: Quan l'usuari escull una peça a `pendingPromotion.options`.
 - `boardController.handleCastling(code)`: Quan l'usuari prem un enroc concret (ex. `"KRD-DE"` o `"KRR-FGG"`).
 - `boardController.handleEvaluateBestMoves()`: Demana a l'`IBatchEvaluator` configurat (CPU o CUDA) que avaluï les jugades legals.
+- `boardController.createExplorationSnapshot()`: Retorna una còpia aïllada del `GameState` actual per obrir un hexcaquer d'exploració de variants (sense alterar la partida activa ni emetre res per xarxa).
+- `boardController.analyzePositionForBothSides(state, topN)`: Calcula simultàniament les peces amenaçades (`analyzeThreatenedPieces`) i la previsió de millors peces/jugades tant per al jugador actiu com per a l'oponent (`docs/exploration-sandbox.md`).
 
 ### `TextCommandController` (entrada de text, email, posicions i partides)
 - `textController.submitMoveText(rawMove, { broadcast })`: Processa una jugada escrita en `CTL-AN` o copiada d'un email (accepta prefixos `1.` / `12...`, ex. `"1. E7-E13"`, `"JF6×G9"`, `"KRD-DE"`, `"F28=D"`). Per defecte `broadcast` és `true`.

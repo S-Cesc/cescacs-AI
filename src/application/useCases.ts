@@ -8,12 +8,16 @@ import {
   serializePdtl,
 } from '../core/notation';
 import {
-  applyMoveUnchecked,
   generateAllLegalMoves,
   generateLegalMovesFrom,
   validateAndApplyCastling,
   validateAndApplyMove,
 } from '../core/ruleEngine';
+import {
+  ExplorationAnalysis,
+  analyzeExplorationPosition,
+} from './explorationService';
+import { evaluateMoveSetsWithQuiescence } from './quiescenceSearch';
 import {
   AvailableCastlingViewModel,
   CandidateMoveScore,
@@ -52,8 +56,30 @@ export class GameCoordinator {
     return this.state;
   }
 
+  public getStateSnapshot(): GameState {
+    return {
+      ...this.state,
+      board: new Map(this.state.board),
+      history: [...this.state.history],
+    };
+  }
+
   public getInitialPdtl(): string {
     return this.initialPdtl;
+  }
+
+  public getEvaluatorInfo(): { backendName: string; weightsVersion: string } {
+    return {
+      backendName: this.evaluator.backendName,
+      weightsVersion: this.evaluator.weightsVersion,
+    };
+  }
+
+  public async analyzePositionForBothSides(
+    state: GameState,
+    topN = 5
+  ): Promise<ExplorationAnalysis> {
+    return analyzeExplorationPosition(state, this.evaluator, topN);
   }
 
   private handleIncomingNetworkMessage(msg: NetworkMessageDTO): void {
@@ -375,23 +401,16 @@ export class GameCoordinator {
       return;
     }
 
-    const nextStates = legalMoves.map((m) => applyMoveUnchecked(this.state, m));
     try {
-      const scores = await this.evaluator.evaluateBatch(nextStates);
+      const [rankedAll] = await evaluateMoveSetsWithQuiescence(
+        [{ rootState: this.state, moves: legalMoves }],
+        this.evaluator
+      );
 
-      const sideMultiplier = this.state.turn === 'w' ? 1 : -1;
-      const ranked = legalMoves
-        .map((move, i) => ({
-          move,
-          scoreCentipawns: Math.round(scores[i] * sideMultiplier),
-          notation: formatCtlAnMove(move),
-        }))
-        .sort((a, b) => b.scoreCentipawns - a.scoreCentipawns)
-        .slice(0, topN);
-
-      this.candidateMoves = ranked;
+      this.candidateMoves = rankedAll.slice(0, topN);
+      const qCount = rankedAll.filter((c) => c.resolvedViaQuiescence).length;
       this.errorMessage = null;
-      this.statusMessage = `Evaluated ${legalMoves.length} moves via ${this.evaluator.backendName} (${this.evaluator.weightsVersion}).`;
+      this.statusMessage = `Evaluated ${legalMoves.length} moves (${qCount} defended captures via Quiescence) on ${this.evaluator.backendName} (${this.evaluator.weightsVersion}).`;
       this.publish();
     } catch (err) {
       this.candidateMoves = [];

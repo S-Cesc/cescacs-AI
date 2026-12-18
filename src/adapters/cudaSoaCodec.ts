@@ -1,12 +1,12 @@
 import { EvaluatorWeights } from '../application/ports';
 import { GameState, PieceType } from '../core/gameState';
+import { extractPositionHeuristicFeatures } from '../core/heuristicFeatures';
 import { generateCescacsBoard, hexToCtl } from '../core/hexCoords';
-import { generateAllLegalMoves } from '../core/ruleEngine';
 
 export const CESC_PACKET_MAGIC = 0x43534543; // "CESC"
-export const CESC_PACKET_VERSION = 1;
+export const CESC_PACKET_VERSION = 2;
 export const CESC_HEADER_BYTES = 32;
-export const CESC_WEIGHTS_BYTES = 52;
+export const CESC_WEIGHTS_BYTES = 64;
 export const CESC_NUM_HEXES = 169;
 export const CESC_WARP_SIZE = 32;
 
@@ -50,8 +50,19 @@ export function encodeSoABatch(
 
   const turnsBytes = pitch;
   const mobilityBytes = pitch * 2;
+  const kingMobilityBytes = pitch * 2;
+  const ownCourtBytes = pitch * 2;
+  const softPinBytes = pitch * 2;
   const planesBytes = pitch * CESC_NUM_HEXES;
-  const totalBytes = CESC_HEADER_BYTES + CESC_WEIGHTS_BYTES + turnsBytes + mobilityBytes + planesBytes;
+  const totalBytes =
+    CESC_HEADER_BYTES +
+    CESC_WEIGHTS_BYTES +
+    turnsBytes +
+    mobilityBytes +
+    kingMobilityBytes +
+    ownCourtBytes +
+    softPinBytes +
+    planesBytes;
 
   const buffer = new ArrayBuffer(totalBytes);
   const view = new DataView(buffer);
@@ -67,7 +78,7 @@ export function encodeSoABatch(
   view.setUint32(24, 0, true);
   view.setUint32(28, 0, true);
 
-  // 2. Weights (52 bytes, int32 little-endian)
+  // 2. Weights (64 bytes, int32 little-endian)
   let wOffset = CESC_HEADER_BYTES;
   for (const pieceType of WEIGHT_PIECE_ORDER) {
     view.setInt32(wOffset, weights.material[pieceType], true);
@@ -76,20 +87,35 @@ export function encodeSoABatch(
   view.setInt32(wOffset, weights.threeBishopBonus, true);
   view.setInt32(wOffset + 4, weights.centerControlBonusPerRing, true);
   view.setInt32(wOffset + 8, weights.mobilityWeight, true);
-  view.setInt32(wOffset + 12, 0, true);
+  view.setInt32(wOffset + 12, weights.kingMobilityWeight, true);
+  view.setInt32(wOffset + 16, weights.ownCourtControlWeight, true);
+  view.setInt32(wOffset + 20, weights.softPinPenaltyWeight, true);
+  view.setInt32(wOffset + 24, 0, true);
 
-  // 3. Structure-of-Arrays (SoA) per-board turns, mobility counts, and 169 hex planes
+  // 3. Structure-of-Arrays (SoA) per-board turns, tactical features, and 169 hex planes
   const turnsOffset = CESC_HEADER_BYTES + CESC_WEIGHTS_BYTES;
   const mobilityOffset = turnsOffset + turnsBytes;
-  const planesOffset = mobilityOffset + mobilityBytes;
+  const kingMobilityOffset = mobilityOffset + mobilityBytes;
+  const ownCourtOffset = kingMobilityOffset + kingMobilityBytes;
+  const softPinOffset = ownCourtOffset + ownCourtBytes;
+  const planesOffset = softPinOffset + softPinBytes;
+
+  const clampInt16 = (v: number) => Math.max(-32768, Math.min(32767, Math.trunc(v)));
 
   for (let b = 0; b < batchSize; b++) {
     const state = states[b];
     bytes[turnsOffset + b] = state.turn === 'b' ? 1 : 0;
 
     if (includeExactMobility) {
-      const legalCount = generateAllLegalMoves(state).length;
-      view.setUint16(mobilityOffset + b * 2, Math.min(65535, legalCount), true);
+      const features = extractPositionHeuristicFeatures(state);
+      view.setUint16(
+        mobilityOffset + b * 2,
+        Math.min(65535, features.activeEffectiveMobility),
+        true
+      );
+      view.setInt16(kingMobilityOffset + b * 2, clampInt16(features.kingMobilityDiff), true);
+      view.setInt16(ownCourtOffset + b * 2, clampInt16(features.ownCourtDiff), true);
+      view.setInt16(softPinOffset + b * 2, clampInt16(features.softPinDiff), true);
     }
 
     for (let h = 0; h < CESC_NUM_HEXES; h++) {

@@ -7,7 +7,7 @@
 namespace cescacs {
 
 constexpr uint32_t PACKET_MAGIC = 0x43534543U; // "CESC" little-endian ('C','E','S','C')
-constexpr uint32_t PACKET_VERSION = 1U;
+constexpr uint32_t PACKET_VERSION = 2U;
 constexpr uint32_t NUM_HEXES = 169U;
 constexpr uint32_t WARP_SIZE = 32U;
 
@@ -30,11 +30,11 @@ constexpr uint8_t COLOR_BLACK_BIT = 0x10; // 0x00 = White, 0x10 = Black
 #pragma pack(push, 1)
 struct PacketHeader {
   uint32_t magic;       // PACKET_MAGIC
-  uint32_t version;     // PACKET_VERSION (1)
+  uint32_t version;     // PACKET_VERSION (2)
   uint32_t batchSize;   // Number of boards in batch
   uint32_t pitch;       // Warp-aligned stride (>= batchSize, multiple of 32)
   uint32_t numHexes;    // 169
-  uint32_t flags;       // Bit 0: 1 if host supplied mobilityCounts
+  uint32_t flags;       // Bit 0: 1 if host supplied mobility/kingMob/court/pin features
   uint64_t reserved;    // 0
 };
 
@@ -43,12 +43,15 @@ struct EvaluatorWeightsWire {
   int32_t threeBishopBonus;          // +100 by default
   int32_t centerControlBonusPerRing; // +10 by default
   int32_t mobilityWeight;            // +2 by default
+  int32_t kingMobilityWeight;        // +5 by default
+  int32_t ownCourtControlWeight;     // +4 by default
+  int32_t softPinPenaltyWeight;      // +25 by default
   int32_t reserved;                  // 0
 };
 #pragma pack(pop)
 
 static_assert(sizeof(PacketHeader) == 32, "PacketHeader must be 32 bytes");
-static_assert(sizeof(EvaluatorWeightsWire) == 52, "EvaluatorWeightsWire must be 52 bytes");
+static_assert(sizeof(EvaluatorWeightsWire) == 64, "EvaluatorWeightsWire must be 64 bytes");
 
 struct CudaDeviceTelemetry {
   bool available;

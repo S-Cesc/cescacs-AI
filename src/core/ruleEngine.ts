@@ -208,7 +208,7 @@ function isOrthogonalPathClear(state: GameState, from: HexCoord, to: HexCoord): 
   return false;
 }
 
-function doesPieceAttackHex(
+export function doesPieceAttackHex(
   state: GameState,
   from: HexCoord,
   piece: HexPiece,

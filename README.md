@@ -64,6 +64,7 @@ Includes the official 169-hex CTL rule engine, `CTL-AN` / `PDTL` notation codecs
 - **Custom Initial Position & `.pdtl` Persistence** (**Setup Position** button & **Position** tab): Edit positions visually on the 169-hex board or via `PDTL` text strings, and save/load standalone `.pdtl` position files.
 - **Full Game Save / Load** (**Game File** tab): Save and reload full games in JSON (`cescacs-game-v1`, with `initialPdtl: ""` when starting from the default position) or `[InitialPDTL "..."]` plain-text transcripts, and immediately continue playing on both GUI and remote interfaces.
 - **Multiplayer Sync** (**Multiplayer Network** panel): Pair via WebRTC LAN P2P, Bluetooth LE GATT, Same-Browser Tabs (`BroadcastChannel`), or an optional WebSocket relay, and synchronize moves (`MOVE`), position setups (`PDTL_RESET`), and loaded games (`GAME_SYNC`).
+- **Variation & Threat Exploration Board** (**Explore Board** button): Open an isolated sandbox hex board forked from the current position to test variations (8+ moves or unlimited depth), view threatened hanging/defended pieces in every position, inspect best pieces/moves for both players, and undo strictly down to the locked root position (see `docs/exploration-sandbox.md`).
 - **CPU / NVIDIA CUDA Batch Evaluation** (**Analysis** tab): Switch at runtime between the local CPU Reference evaluator and the **NVIDIA CUDA (SoA)** worker (`src/adapters/cudaEvaluatorAdapter.ts` + `cuda/cescacs_cuda_server`).
 
 ---
@@ -97,6 +98,7 @@ After upgrading to a newer GPU, run `make clean && make GPU_ARCH=native` to emit
 ├── docs/
 │   ├── rules.md               # Official C'escacs piece, pawn, castling & scoring rules
 │   ├── notation.md            # Official CTL coordinates, CTL-AN, PDTL & CTL-PGN spec
+│   ├── exploration-sandbox.md # Variation exploration board, threat detection & dual forecast
 │   ├── networking.md          # Static-web WebRTC LAN, Bluetooth LE & WebSocket transport spec
 │   ├── email-and-games.md     # Email correspondence, custom setup, .pdtl & game archive formats
 │   ├── cuda-infrastructure.md # CUDA SoA kernel, binary protocol & NUMA workstation guide

@@ -26,15 +26,16 @@ type ActiveTab = 'context' | 'notation' | 'prototype' | 'layers';
 const ARCHITECTURE_LAYERS = [
   {
     layer: '01. Domain (src/core/)',
-    files: 'hexCoords.ts · gameState.ts · ruleEngine.ts · notation.ts · gameArchive.ts',
+    files:
+      'hexCoords.ts · gameState.ts · ruleEngine.ts · positionAnalysis.ts · notation.ts · gameArchive.ts',
     summary:
-      'Official 169-hex CTL board (P..Z × 0..28), 9 C\'escacs pieces (P, E, J, N, G, R, V, D, K), full move rules, PDTL, CTL-AN, saved game archives (optional initialPdtl + moves), and email formatting. Zero outer imports.',
+      'Official 169-hex CTL board (P..Z × 0..28), 9 C\'escacs pieces (P, E, J, N, G, R, V, D, K), full move rules, threat analysis, PDTL, CTL-AN, saved game archives (optional initialPdtl + moves), and email formatting. Zero outer imports.',
   },
   {
     layer: '02. Application (src/application/)',
-    files: 'ports.ts · useCases.ts',
+    files: 'ports.ts · useCases.ts · explorationService.ts',
     summary:
-      'GameCoordinator orchestrating SubmitMove, SetupPositionFromText (PDTL), LoadGame, SyncGameToNetwork, ApplyRemoteMove, and EvaluateBestMoves via IGamePresenter, INetworkTransport (MOVE / PDTL_RESET / GAME_SYNC), and IBatchEvaluator.',
+      'GameCoordinator orchestrating SubmitMove, SetupPositionFromText (PDTL), LoadGame, SyncGameToNetwork, ApplyRemoteMove, EvaluateBestMoves, and dual-side exploration analysis via IGamePresenter, INetworkTransport, and IBatchEvaluator.',
   },
   {
     layer: '03. Interface Adapters (src/adapters/)',
@@ -45,9 +46,10 @@ const ARCHITECTURE_LAYERS = [
   },
   {
     layer: '04. Frameworks & Drivers (src/infrastructure/ + cuda/)',
-    files: 'HexBoardUI.tsx · PositionEditorBar.tsx · EvaluatorPanel.tsx · NetworkPanel.tsx · cuda/cescacs_eval.cu · cuda/cescacs_cuda_server.cpp',
+    files:
+      'HexBoardUI.tsx · ExplorationBoardModal.tsx · PositionEditorBar.tsx · EvaluatorPanel.tsx · NetworkPanel.tsx · cuda/cescacs_eval.cu',
     summary:
-      'Concrete 169-hex SVG board renderer, visual custom initial position editor, email/archive workflows, static-web Bluetooth/LAN pairing UI, CUDA SoA GPU kernel + pinned-memory C++ HTTP server.',
+      'Concrete 169-hex SVG board renderer, isolated variation/threat exploration sandbox, visual custom initial position editor, email/archive workflows, static-web Bluetooth/LAN pairing UI, and CUDA SoA GPU kernel + pinned-memory C++ HTTP server.',
   },
 ];
 

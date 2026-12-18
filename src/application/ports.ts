@@ -5,6 +5,7 @@ export interface CandidateMoveScore {
   readonly move: Move;
   readonly scoreCentipawns: number;
   readonly notation: string;
+  readonly resolvedViaQuiescence?: boolean;
 }
 
 export interface AvailableCastlingViewModel {
@@ -110,6 +111,9 @@ export interface EvaluatorWeights {
   readonly threeBishopBonus: number;
   readonly centerControlBonusPerRing: number;
   readonly mobilityWeight: number;
+  readonly kingMobilityWeight: number;
+  readonly ownCourtControlWeight: number;
+  readonly softPinPenaltyWeight: number;
 }
 
 export interface IBatchEvaluator {

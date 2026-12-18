@@ -208,6 +208,7 @@ export const EvaluatorPanel: React.FC<EvaluatorPanelProps> = ({
             >
               <span className="text-slate-700">
                 {idx + 1}. {cand.notation}
+                {cand.resolvedViaQuiescence ? ' (q-search)' : ''}
               </span>
               <span className="font-semibold text-teal-700 tabular-nums">
                 {cand.scoreCentipawns >= 0 ? `+${cand.scoreCentipawns}` : cand.scoreCentipawns} cp

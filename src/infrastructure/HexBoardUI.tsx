@@ -3,6 +3,7 @@ import { Check, Copy, Download, Mail, Upload } from 'lucide-react';
 import { BoardController, TextCommandController } from '../adapters/controllers';
 import { BoardViewModel } from '../application/ports';
 import {
+  GameState,
   HexPiece,
   INITIAL_CESCACS_PDTL,
   PieceColor,
@@ -10,6 +11,7 @@ import {
 } from '../core/gameState';
 import { ctlToPixel, hexToCtl } from '../core/hexCoords';
 import { parsePdtl, serializePdtl } from '../core/notation';
+import { ExplorationBoardModal } from './ExplorationBoardModal';
 import {
   EditorBrush,
   PositionEditorBar,
@@ -93,6 +95,7 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
   const [draftCastling, setDraftCastling] = useState('--');
   const [draftMoveNumber, setDraftMoveNumber] = useState(1);
   const [editorError, setEditorError] = useState<string | null>(null);
+  const [explorationRootState, setExplorationRootState] = useState<GameState | null>(null);
 
   const pdtlFileInputRef = useRef<HTMLInputElement | null>(null);
   const gameFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -282,6 +285,17 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
               }`}
             >
               {isEditingPosition ? 'Editing Initial' : 'Setup Position'}
+            </button>
+            <button
+              type="button"
+              disabled={isEditingPosition}
+              onClick={() =>
+                setExplorationRootState(boardController.createExplorationSnapshot())
+              }
+              className="px-3 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 disabled:opacity-45 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              title="Open an isolated exploration hex board from the current position"
+            >
+              Explore Board
             </button>
             <button
               type="button"
@@ -879,6 +893,14 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
 
         {networkPanelSlot}
       </div>
+
+      {explorationRootState && (
+        <ExplorationBoardModal
+          rootState={explorationRootState}
+          boardController={boardController}
+          onClose={() => setExplorationRootState(null)}
+        />
+      )}
     </div>
   );
 };

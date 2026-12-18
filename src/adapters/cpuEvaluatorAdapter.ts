@@ -1,10 +1,10 @@
 import { EvaluatorWeights, IBatchEvaluator } from '../application/ports';
 import { GameState } from '../core/gameState';
+import { extractPositionHeuristicFeatures } from '../core/heuristicFeatures';
 import { hexDistance, hexThreeColorIndex, parseCtl } from '../core/hexCoords';
-import { generateAllLegalMoves } from '../core/ruleEngine';
 
 export const DEFAULT_HEURISTIC_WEIGHTS: EvaluatorWeights = {
-  version: 'weights-v2-official-cescacs',
+  version: 'weights-v3-king-court-pin-qsearch',
   material: {
     K: 20000,
     D: 1600,
@@ -19,6 +19,9 @@ export const DEFAULT_HEURISTIC_WEIGHTS: EvaluatorWeights = {
   threeBishopBonus: 100,
   centerControlBonusPerRing: 10,
   mobilityWeight: 2,
+  kingMobilityWeight: 5,
+  ownCourtControlWeight: 4,
+  softPinPenaltyWeight: 25,
 };
 
 const CENTER_HEX = { q: 0, line: 14 }; // F14
@@ -58,8 +61,22 @@ export class CpuReferenceEvaluator implements IBatchEvaluator {
     if (whiteBishopColors.size === 3) score += this.weights.threeBishopBonus;
     if (blackBishopColors.size === 3) score -= this.weights.threeBishopBonus;
 
-    const activeMobility = generateAllLegalMoves(state).length * this.weights.mobilityWeight;
-    score += (state.turn === 'w' ? 1 : -1) * activeMobility;
+    const features = extractPositionHeuristicFeatures(state);
+
+    // Piece mobility after deducting soft-pinned off-ray uncovering moves
+    score +=
+      (state.turn === 'w' ? 1 : -1) *
+      features.activeEffectiveMobility *
+      this.weights.mobilityWeight;
+
+    // 1) King mobility differential (White safe King moves - Black safe King moves)
+    score += features.kingMobilityDiff * this.weights.kingMobilityWeight;
+
+    // 2) Own court domination differential (White <= line 8 vs Black >= line 20)
+    score += features.ownCourtDiff * this.weights.ownCourtControlWeight;
+
+    // 3) Soft-pin tactical penalty differential (penalizes moving pieces shielding higher/undefended targets)
+    score += features.softPinDiff * this.weights.softPinPenaltyWeight;
 
     return score;
   }

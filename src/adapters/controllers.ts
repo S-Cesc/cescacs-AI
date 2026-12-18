@@ -1,5 +1,6 @@
+import { ExplorationAnalysis } from '../application/explorationService';
 import { GameCoordinator } from '../application/useCases';
-import { PieceType } from '../core/gameState';
+import { GameState, PieceType } from '../core/gameState';
 import { HexCoord } from '../core/hexCoords';
 
 export class BoardController {
@@ -19,6 +20,21 @@ export class BoardController {
 
   public handleEvaluateBestMoves(): Promise<void> {
     return this.coordinator.evaluateBestMoves();
+  }
+
+  public createExplorationSnapshot(): GameState {
+    return this.coordinator.getStateSnapshot();
+  }
+
+  public getEvaluatorInfo(): { backendName: string; weightsVersion: string } {
+    return this.coordinator.getEvaluatorInfo();
+  }
+
+  public analyzePositionForBothSides(
+    state: GameState,
+    topN = 5
+  ): Promise<ExplorationAnalysis> {
+    return this.coordinator.analyzePositionForBothSides(state, topN);
   }
 }
 
