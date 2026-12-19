@@ -1031,3 +1031,397 @@ export function extractPositionHeuristicFeatures(
     endgameAssessment,
   };
 }
+
+const CENTER_F14_HEX = { q: 0, line: 14 };
+
+/**
+ * Simplified fast static evaluation designed strictly for Alpha-Beta move ordering.
+ * Discards costly O(V+E) calculations reserved for Alpha-Beta / Quiescence leaves:
+ *  - NO generateAllPseudoMoves (mobilityDiff)
+ *  - NO buildSideAttackCounts / 169-hex attack maps
+ *  - NO detectSoftPinsForSide / computeSafeKingMobility / computeOwnCourtDominance scans
+ *  - NO full troop island O(N^2) grouping or full-board threat penalty scans
+ *
+ * Retains meaningful O(pieces) signals in a single pass over state.board:
+ *  - Material + 3-color Bishop mask (+-100 cp)
+ *  - Phase weights (opening / endgame / centerScalePct) + phase-scaled F14 center control
+ *  - Fast Opening Discipline (R,V,D,G outside rear zone)
+ *  - O(1) local Pawn chains (30° diagonal) & Elephant-wall adjacency via Map.get
+ *  - Flank isolani awareness, pawn rank advancement & fast own-court / endgame King proximity
+ */
+export function evaluatePositionFastForOrdering(state: GameState): number {
+  let score = 0;
+  let rawCenterScore = 0;
+  let wBishopMask = 0;
+  let bBishopMask = 0;
+
+  let wMajors = 0;
+  let wSupport = 0;
+  let wNonKingMat = 0;
+  let bMajors = 0;
+  let bSupport = 0;
+  let bNonKingMat = 0;
+
+  let wKing: HexCoord | null = null;
+  let bKing: HexCoord | null = null;
+
+  let fastOpenDisc = 0;
+  let fastTroop = 0;
+  let fastCourt = 0;
+  let fastEndgamePawn = 0;
+
+  const entries: [string, HexCoord, HexPiece][] = [];
+
+  for (const [key, piece] of state.board.entries()) {
+    const coord = parseCtl(key);
+    if (!coord) continue;
+    entries.push([key, coord, piece]);
+
+    const sign = piece.color === 'w' ? 1 : -1;
+    const cp = PIECE_BASE_CP[piece.type];
+    score += sign * cp;
+
+    const dist = hexDistance(CENTER_F14_HEX, coord);
+    rawCenterScore += sign * Math.max(0, 7 - dist) * 10;
+
+    if (piece.type === 'K') {
+      if (piece.color === 'w') wKing = coord;
+      else bKing = coord;
+      continue;
+    }
+
+    const isMajor = piece.type === 'R' || piece.type === 'V' || piece.type === 'D';
+    const isSupport = piece.type === 'J' || piece.type === 'N' || piece.type === 'G';
+    if (piece.color === 'w') {
+      wNonKingMat += cp;
+      if (isMajor) wMajors++;
+      if (isSupport) wSupport++;
+    } else {
+      bNonKingMat += cp;
+      if (isMajor) bMajors++;
+      if (isSupport) bSupport++;
+    }
+
+    if (piece.type === 'J') {
+      const cBit = 1 << (((coord.line % 3) + 3) % 3);
+      if (piece.color === 'w') wBishopMask |= cBit;
+      else bBishopMask |= cBit;
+    }
+
+    // Fast court presence (+12 own court, -20 intruder in enemy court)
+    if (coord.line <= 8) {
+      fastCourt += piece.color === 'w' ? 12 : -20;
+    } else if (coord.line >= 20) {
+      fastCourt += piece.color === 'b' ? -12 : 20;
+    }
+  }
+
+  if (wBishopMask === 0x07) score += 100;
+  if (bBishopMask === 0x07) score -= 100;
+
+  const sideEndgameFast = (majors: number, support: number, nonKingMat: number): number => {
+    if (majors === 0) return 1;
+    if (majors === 1) return support <= 3 ? 1 : Math.max(0.65, 1 - (support - 3) * 0.08);
+    if (majors === 2) return support === 0 ? 0.95 : Math.max(0.25, 0.95 - support * 0.14);
+    return clamp01((0.6 - nonKingMat / 10400) * 1.4);
+  };
+
+  const eW = sideEndgameFast(wMajors, wSupport, wNonKingMat);
+  const eB = sideEndgameFast(bMajors, bSupport, bNonKingMat);
+  const endgame = clamp01(0.7 * Math.max(eW, eB) + 0.3 * Math.min(eW, eB));
+
+  const moveT = clamp01((state.moveNumber - 1) / 15);
+  const smoothMoveOpen = 0.5 * (1 + Math.cos(Math.PI * moveT));
+  const minMatRatio = Math.min(wNonKingMat, bNonKingMat) / 10400;
+  const earlyTradeFactor = clamp01((minMatRatio - 0.55) / 0.35);
+  const opening = clamp01(smoothMoveOpen * earlyTradeFactor * (1 - endgame * 1.2));
+  const sumOE = opening + endgame;
+  const normOpen = sumOE > 1 ? opening / sumOE : opening;
+  const normEnd = sumOE > 1 ? endgame / sumOE : endgame;
+  const middlegame = Math.max(0, 1 - normOpen - normEnd);
+  const centerScalePct = Math.round((1.15 * normOpen + 1.0 * middlegame + 0.4 * normEnd) * 100);
+
+  score += Math.trunc((rawCenterScore * centerScalePct) / 100);
+  score += fastCourt;
+
+  for (const [key, coord, piece] of entries) {
+    const sign = piece.color === 'w' ? 1 : -1;
+    const dir = piece.color === 'w' ? 1 : -1;
+
+    // Fast Opening Discipline (Major/Medium outside rear zone)
+    if (normOpen > 0.05) {
+      if (piece.type === 'R' || piece.type === 'V' || piece.type === 'D') {
+        const inRear = piece.color === 'w' ? coord.line <= 7 : coord.line >= 21;
+        if (!inRear) {
+          const deep = piece.color === 'w' ? (coord.line > 11 ? 2 : 1) : coord.line < 17 ? 2 : 1;
+          fastOpenDisc -= sign * 40 * deep;
+        } else {
+          fastOpenDisc += sign * 12;
+        }
+      } else if (piece.type === 'G') {
+        const inRear = piece.color === 'w' ? coord.line <= 8 : coord.line >= 20;
+        if (!inRear) fastOpenDisc -= sign * 35;
+        else fastOpenDisc += sign * 10;
+      }
+    }
+
+    // O(1) Local Pawn Chains, Elephant Support & Pawn Advancement
+    if (piece.type === 'P') {
+      let localSupport = 0;
+      for (const dq of [-1, 1] as const) {
+        const supP = state.board.get(hexKey({ q: coord.q + dq, line: coord.line - 3 * dir }));
+        if (supP && supP.color === piece.color && (supP.type === 'P' || supP.type === 'E')) {
+          localSupport += supP.type === 'E' ? 40 : 28;
+        }
+        const adjE = state.board.get(hexKey({ q: coord.q + dq, line: coord.line - dir }));
+        if (adjE && adjE.color === piece.color && adjE.type === 'E') {
+          localSupport += 32;
+        }
+      }
+      const backE = state.board.get(hexKey({ q: coord.q, line: coord.line - 2 * dir }));
+      if (backE && backE.color === piece.color && backE.type === 'E') {
+        localSupport += 35;
+      }
+
+      // Penalty for unmoved isolated flank pawns (A5/L5/A23/L23)
+      if (
+        (piece.color === 'w' && (key === 'A5' || key === 'L5')) ||
+        (piece.color === 'b' && (key === 'A23' || key === 'L23'))
+      ) {
+        if (localSupport === 0) fastTroop -= sign * 45;
+      } else {
+        fastTroop += sign * localSupport;
+      }
+
+      const advSteps =
+        piece.color === 'w'
+          ? Math.max(0, (coord.line - 7) / 2)
+          : Math.max(0, (21 - coord.line) / 2);
+      if (advSteps > 0) {
+        fastEndgamePawn += sign * Math.round(advSteps * (4 + 14 * normEnd));
+      }
+    } else if (piece.type === 'E') {
+      const f1 = state.board.get(hexKey({ q: coord.q, line: coord.line + 2 * dir }));
+      const supportsPawn =
+        (f1?.color === piece.color && f1.type === 'P') ||
+        state.board.get(hexKey({ q: coord.q + 1, line: coord.line + 3 * dir }))?.type === 'P' ||
+        state.board.get(hexKey({ q: coord.q - 1, line: coord.line + 3 * dir }))?.type === 'P';
+      if (supportsPawn) {
+        fastTroop += sign * 30;
+      } else if (normEnd > 0.35) {
+        fastEndgamePawn -= sign * Math.round(60 * normEnd);
+      }
+    }
+  }
+
+  score += Math.round(fastOpenDisc * normOpen) + fastTroop + fastEndgamePawn;
+
+  // Fast King safety (stay in own court in Opening/Middlegame) vs Endgame centralization
+  if (wKing && bKing) {
+    const midOpen = 1 - normEnd;
+    if (wKing.line <= 8) score += Math.round(30 * midOpen);
+    if (bKing.line >= 20) score -= Math.round(30 * midOpen);
+    if (normEnd > 0.25) {
+      const wDistCenter = hexDistance(CENTER_F14_HEX, wKing);
+      const bDistCenter = hexDistance(CENTER_F14_HEX, bKing);
+      score += Math.round((bDistCenter - wDistCenter) * 18 * normEnd);
+    }
+  }
+
+  return score;
+}
+
+export interface FastNodePhaseContext {
+  readonly opening: number;
+  readonly endgame: number;
+  readonly centerScalePct: number;
+  readonly friendlyBishopColorMask: number;
+  readonly enemyBishopColorMask: number;
+}
+
+/**
+ * Computes compact per-node phase and bishop-color context once per Alpha-Beta interior node.
+ */
+export function extractFastNodePhaseContext(state: GameState): FastNodePhaseContext {
+  let wMajors = 0;
+  let wSupport = 0;
+  let wNonKingMat = 0;
+  let bMajors = 0;
+  let bSupport = 0;
+  let bNonKingMat = 0;
+  let wBishopMask = 0;
+  let bBishopMask = 0;
+
+  for (const [key, piece] of state.board.entries()) {
+    if (piece.type === 'K') continue;
+    const cp = PIECE_BASE_CP[piece.type];
+    const isMajor = piece.type === 'R' || piece.type === 'V' || piece.type === 'D';
+    const isSupport = piece.type === 'J' || piece.type === 'N' || piece.type === 'G';
+    if (piece.color === 'w') {
+      wNonKingMat += cp;
+      if (isMajor) wMajors++;
+      if (isSupport) wSupport++;
+      if (piece.type === 'J') {
+        const c = parseCtl(key);
+        if (c) wBishopMask |= 1 << (((c.line % 3) + 3) % 3);
+      }
+    } else {
+      bNonKingMat += cp;
+      if (isMajor) bMajors++;
+      if (isSupport) bSupport++;
+      if (piece.type === 'J') {
+        const c = parseCtl(key);
+        if (c) bBishopMask |= 1 << (((c.line % 3) + 3) % 3);
+      }
+    }
+  }
+
+  const sideEndgame = (majors: number, support: number, nonKingMat: number): number => {
+    if (majors === 0) return 1;
+    if (majors === 1) return support <= 3 ? 1 : Math.max(0.65, 1 - (support - 3) * 0.08);
+    if (majors === 2) return support === 0 ? 0.95 : Math.max(0.25, 0.95 - support * 0.14);
+    return clamp01((0.6 - nonKingMat / 10400) * 1.4);
+  };
+
+  const eW = sideEndgame(wMajors, wSupport, wNonKingMat);
+  const eB = sideEndgame(bMajors, bSupport, bNonKingMat);
+  const endgame = clamp01(0.7 * Math.max(eW, eB) + 0.3 * Math.min(eW, eB));
+
+  const moveT = clamp01((state.moveNumber - 1) / 15);
+  const smoothMoveOpen = 0.5 * (1 + Math.cos(Math.PI * moveT));
+  const minMatRatio = Math.min(wNonKingMat, bNonKingMat) / 10400;
+  const earlyTradeFactor = clamp01((minMatRatio - 0.55) / 0.35);
+  const opening = clamp01(smoothMoveOpen * earlyTradeFactor * (1 - endgame * 1.2));
+  const sumOE = opening + endgame;
+  const normOpen = sumOE > 1 ? opening / sumOE : opening;
+  const normEnd = sumOE > 1 ? endgame / sumOE : endgame;
+  const middlegame = Math.max(0, 1 - normOpen - normEnd);
+  const centerScalePct = Math.round((1.15 * normOpen + 1.0 * middlegame + 0.4 * normEnd) * 100);
+
+  return {
+    opening: normOpen,
+    endgame: normEnd,
+    centerScalePct,
+    friendlyBishopColorMask: state.turn === 'w' ? wBishopMask : bBishopMask,
+    enemyBishopColorMask: state.turn === 'w' ? bBishopMask : wBishopMask,
+  };
+}
+
+/**
+ * O(1) incremental positional delta for fast Alpha-Beta move ordering (zero board Map cloning).
+ * Estimates the simplified static evaluation change caused by `move` from `state.turn`'s POV:
+ *  - Material & promotion delta
+ *  - Phase-scaled F14 center control delta
+ *  - Opening discipline delta for R, V, D, G
+ *  - O(1) local Pawn chain / Elephant-wall link & flank isolani rescue delta
+ *  - Own-court & endgame Pawn advancement / King safety delta
+ */
+export function scoreMoveFastIncremental(
+  state: GameState,
+  move: Move,
+  phaseCtx: FastNodePhaseContext
+): number {
+  let delta = 0;
+  const color = move.piece.color ?? state.turn;
+  const dir = color === 'w' ? 1 : -1;
+
+  // 1. Capture & promotion material
+  if (move.captured) {
+    delta += PIECE_BASE_CP[move.captured.type];
+  }
+  if (move.promotion) {
+    delta += PIECE_BASE_CP[move.promotion] - PIECE_BASE_CP.P;
+    if (move.promotion === 'J') {
+      const bit = 1 << (((move.to.line % 3) + 3) % 3);
+      if ((phaseCtx.friendlyBishopColorMask | bit) === 0x07 && phaseCtx.friendlyBishopColorMask !== 0x07) {
+        delta += 100;
+      }
+    }
+  }
+
+  // 2. Phase-scaled F14 center control delta
+  const fromDist = hexDistance(CENTER_F14_HEX, move.from);
+  const toDist = hexDistance(CENTER_F14_HEX, move.to);
+  const rawCenterDelta =
+    (Math.max(0, 7 - toDist) - Math.max(0, 7 - fromDist)) * 10;
+  delta += Math.trunc((rawCenterDelta * phaseCtx.centerScalePct) / 100);
+
+  // 3. Fast Opening Discipline (R, V, D, G)
+  const effectiveType = move.promotion ?? move.piece.type;
+  if (phaseCtx.opening > 0.05) {
+    const isMajor = effectiveType === 'R' || effectiveType === 'V' || effectiveType === 'D';
+    if (isMajor) {
+      const fromRear = color === 'w' ? move.from.line <= 7 : move.from.line >= 21;
+      const toRear = color === 'w' ? move.to.line <= 7 : move.to.line >= 21;
+      if (fromRear && !toRear) {
+        const deep = color === 'w' ? (move.to.line > 11 ? 2 : 1) : move.to.line < 17 ? 2 : 1;
+        delta -= Math.round(52 * deep * phaseCtx.opening);
+      } else if (!fromRear && toRear) {
+        delta += Math.round(52 * phaseCtx.opening);
+      }
+    } else if (effectiveType === 'G') {
+      const fromRear = color === 'w' ? move.from.line <= 8 : move.from.line >= 20;
+      const toRear = color === 'w' ? move.to.line <= 8 : move.to.line >= 20;
+      if (fromRear && !toRear) delta -= Math.round(45 * phaseCtx.opening);
+      else if (!fromRear && toRear) delta += Math.round(45 * phaseCtx.opening);
+    }
+  }
+
+  // 4. O(1) Local Pawn / Elephant chain & flank connection delta
+  if (effectiveType === 'P') {
+    const fromKey = hexKey(move.from);
+    if (
+      (color === 'w' && (fromKey === 'A5' || fromKey === 'L5')) ||
+      (color === 'b' && (fromKey === 'A23' || fromKey === 'L23'))
+    ) {
+      delta += 40; // Rescue isolated flank pawn
+    }
+    let toSupport = 0;
+    for (const dq of [-1, 1] as const) {
+      const backP = state.board.get(hexKey({ q: move.to.q + dq, line: move.to.line - 3 * dir }));
+      if (backP && backP.color === color && (backP.type === 'P' || backP.type === 'E')) {
+        toSupport += backP.type === 'E' ? 40 : 28;
+      }
+      const frontP = state.board.get(hexKey({ q: move.to.q + dq, line: move.to.line + 3 * dir }));
+      if (frontP && frontP.color === color && frontP.type === 'P') {
+        toSupport += 24;
+      }
+      const adjE = state.board.get(hexKey({ q: move.to.q + dq, line: move.to.line - dir }));
+      if (adjE && adjE.color === color && adjE.type === 'E') {
+        toSupport += 32;
+      }
+    }
+    const backE = state.board.get(hexKey({ q: move.to.q, line: move.to.line - 2 * dir }));
+    if (backE && backE.color === color && backE.type === 'E') {
+      toSupport += 35;
+    }
+    delta += toSupport;
+
+    const advDelta = color === 'w' ? (move.to.line - move.from.line) / 2 : (move.from.line - move.to.line) / 2;
+    if (advDelta > 0) {
+      delta += Math.round(advDelta * (5 + 14 * phaseCtx.endgame));
+    }
+  } else if (effectiveType === 'E') {
+    const f1 = state.board.get(hexKey({ q: move.to.q, line: move.to.line + 2 * dir }));
+    const dL = state.board.get(hexKey({ q: move.to.q - 1, line: move.to.line + 3 * dir }));
+    const dR = state.board.get(hexKey({ q: move.to.q + 1, line: move.to.line + 3 * dir }));
+    if (
+      (f1?.color === color && f1.type === 'P') ||
+      (dL?.color === color && dL.type === 'P') ||
+      (dR?.color === color && dR.type === 'P')
+    ) {
+      delta += 32;
+    }
+  } else if (effectiveType === 'K') {
+    if (move.castling) delta += Math.round(45 * (1 - phaseCtx.endgame));
+    const fromOwnCourt = color === 'w' ? move.from.line <= 8 : move.from.line >= 20;
+    const toOwnCourt = color === 'w' ? move.to.line <= 8 : move.to.line >= 20;
+    if (fromOwnCourt && !toOwnCourt) {
+      delta -= Math.round(35 * (1 - phaseCtx.endgame));
+    }
+  }
+
+  return delta;
+}
+
+

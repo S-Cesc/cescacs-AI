@@ -17,7 +17,7 @@ import {
   ExplorationAnalysis,
   analyzeExplorationPosition,
 } from './explorationService';
-import { evaluateMoveSetsWithQuiescence } from './quiescenceSearch';
+import { searchAlphaBetaWithQuiescence } from './alphaBetaSearch';
 import {
   AvailableCastlingViewModel,
   CandidateMoveScore,
@@ -73,6 +73,10 @@ export class GameCoordinator {
       backendName: this.evaluator.backendName,
       weightsVersion: this.evaluator.weightsVersion,
     };
+  }
+
+  public getBatchEvaluator(): IBatchEvaluator {
+    return this.evaluator;
   }
 
   public async analyzePositionForBothSides(
@@ -402,15 +406,14 @@ export class GameCoordinator {
     }
 
     try {
-      const [rankedAll] = await evaluateMoveSetsWithQuiescence(
-        [{ rootState: this.state, moves: legalMoves }],
-        this.evaluator
-      );
+      const result = await searchAlphaBetaWithQuiescence(this.state, this.evaluator, {
+        maxDepth: 3,
+        timeBudgetMs: 1400,
+      });
 
-      this.candidateMoves = rankedAll.slice(0, topN);
-      const qCount = rankedAll.filter((c) => c.resolvedViaQuiescence).length;
+      this.candidateMoves = result.rankedMoves.slice(0, topN);
       this.errorMessage = null;
-      this.statusMessage = `Evaluated ${legalMoves.length} moves (${qCount} defended captures via Quiescence) on ${this.evaluator.backendName} (${this.evaluator.weightsVersion}).`;
+      this.statusMessage = `Alpha-Beta d${result.completedDepth} (${result.nodesVisited} nodes, ${result.cutoffs} cutoffs, ${result.quiescenceLeavesTriggered} q-leaves) on ${this.evaluator.backendName} (${this.evaluator.weightsVersion}).`;
       this.publish();
     } catch (err) {
       this.candidateMoves = [];

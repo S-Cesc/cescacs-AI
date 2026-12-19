@@ -237,7 +237,7 @@ export const EvaluatorPanel: React.FC<EvaluatorPanelProps> = ({
 
       {candidateMoves.length === 0 ? (
         <p className="text-xs text-slate-500">
-          Click Evaluate to pack the legal moves into a CESC SoA batch and rank them.
+          Click Evaluate to run Alpha-Beta search with leaf Quiescence resolution.
         </p>
       ) : (
         <div className="divide-y divide-slate-100">
@@ -248,6 +248,7 @@ export const EvaluatorPanel: React.FC<EvaluatorPanelProps> = ({
             >
               <span className="text-slate-700">
                 {idx + 1}. {cand.notation}
+                {cand.searchDepth ? ` · d${cand.searchDepth}` : ''}
                 {cand.resolvedViaQuiescence ? ' (q-search)' : ''}
               </span>
               <span className="font-semibold text-teal-700 tabular-nums">

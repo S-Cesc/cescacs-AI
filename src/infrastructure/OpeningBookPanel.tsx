@@ -14,6 +14,7 @@ interface OpeningBookPanelProps {
   initialPdtl: string;
   onPlayMoveNotation: (notation: string) => void;
   onLoadLineMoves: (moves: readonly string[]) => void;
+  onRecalibrateWeights?: () => Promise<{ updatedEntries: number; weightsVersion: string }>;
 }
 
 function downloadTextFile(filename: string, content: string, mimeType: string): void {
@@ -34,6 +35,7 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = ({
   initialPdtl,
   onPlayMoveNotation,
   onLoadLineMoves,
+  onRecalibrateWeights,
 }) => {
   const [, setVersion] = useState(0);
   const [openingName, setOpeningName] = useState('');
@@ -42,6 +44,7 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = ({
   const [importText, setImportText] = useState('');
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [copiedJson, setCopiedJson] = useState(false);
+  const [isRecalibrating, setIsRecalibrating] = useState(false);
   const bookFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -335,17 +338,45 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = ({
           <span className="text-xs font-semibold text-slate-900">
             Starter C&apos;escacs Repertoire ({STARTER_CESCACS_OPENINGS.length})
           </span>
-          <button
-            type="button"
-            onClick={() => {
-              openingBook.seedStarterBook(true);
-              setFeedback({ ok: true, text: 'Restored starter C\'escacs opening repertoire.' });
-            }}
-            className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900 underline underline-offset-2"
-          >
-            <RotateCcw className="w-3 h-3" />
-            <span>Reset Starter</span>
-          </button>
+          <div className="flex items-center gap-3">
+            {onRecalibrateWeights && (
+              <button
+                type="button"
+                disabled={isRecalibrating}
+                onClick={async () => {
+                  setIsRecalibrating(true);
+                  try {
+                    const res = await onRecalibrateWeights();
+                    setFeedback({
+                      ok: true,
+                      text: `Recalibrated ${res.updatedEntries} book entries with ${res.weightsVersion}.`,
+                    });
+                  } catch (err) {
+                    setFeedback({
+                      ok: false,
+                      text: err instanceof Error ? err.message : 'Recalibration failed.',
+                    });
+                  } finally {
+                    setIsRecalibrating(false);
+                  }
+                }}
+                className="text-xs font-medium text-teal-700 hover:text-teal-900 underline underline-offset-2 disabled:opacity-50"
+              >
+                {isRecalibrating ? 'Recalibrating...' : 'Recalibrate (v4)'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                openingBook.seedStarterBook(true);
+                setFeedback({ ok: true, text: 'Restored v4 starter C\'escacs opening repertoire.' });
+              }}
+              className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900 underline underline-offset-2"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>Reset Starter</span>
+            </button>
+          </div>
         </div>
 
         <div className="max-h-36 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-lg bg-slate-50">

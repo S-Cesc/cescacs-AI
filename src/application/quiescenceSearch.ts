@@ -48,7 +48,7 @@ function isKnightJump(a: HexCoord, b: HexCoord): boolean {
   return (adq === 1 && adl === 5) || (adq === 2 && adl === 4) || (adq === 3 && adl === 1);
 }
 
-function couldMoveGiveCheck(move: Move, enemyKing: HexCoord): boolean {
+export function couldMoveGiveCheck(move: Move, enemyKing: HexCoord): boolean {
   const movedType = move.promotion ?? move.piece.type;
   const dq = enemyKing.q - move.to.q;
   const dl = enemyKing.line - move.to.line;
@@ -136,7 +136,7 @@ function scoreTacticalEntry(entry: TacticalEntry, focusHex: HexCoord): number {
   return focusBonus + capScore + promoScore + checkBonus - moverCost;
 }
 
-function orderInCheckEvasions(
+export function orderInCheckEvasions(
   state: GameState,
   legal: readonly Move[],
   focusHex: HexCoord,
@@ -178,7 +178,7 @@ function orderInCheckEvasions(
   return scored.slice(0, maxEvasions).map((s) => s.entry);
 }
 
-function orderTacticalMoves(
+export function orderTacticalMoves(
   state: GameState,
   moves: readonly Move[],
   focusHex: HexCoord,
@@ -414,3 +414,118 @@ export async function evaluateMoveSetsWithQuiescence(
       .sort((a, b) => b.scoreCentipawns - a.scoreCentipawns);
   });
 }
+
+export interface QuiescenceAlphaBetaContext {
+  nodesVisited: number;
+  budgetRemaining: number;
+  readonly maxQDepth: number;
+  readonly maxBranch: number;
+  readonly staticEvalWhite: (state: GameState) => number;
+  readonly leafSamples?: GameState[];
+}
+
+/**
+ * Recursive Negamax Alpha-Beta Quiescence Search invoked exclusively when
+ * an Alpha-Beta horizon leaf triggers a conflicting tactical condition
+ * (in check / delivered check, capture of a defended piece, or moved piece left threatened).
+ * Returns score strictly from `state.turn`'s point of view.
+ */
+export function quiescenceAlphaBeta(
+  state: GameState,
+  alpha: number,
+  beta: number,
+  focusHex: HexCoord,
+  qDepth: number,
+  ply: number,
+  ctx: QuiescenceAlphaBetaContext
+): number {
+  ctx.nodesVisited++;
+
+  if (assessMcCooeyEndgame(state).isStrictInsufficientMaterial) {
+    return 0;
+  }
+
+  const legal = generateAllLegalMoves(state);
+  const inCheck = isKingInCheck(state, state.turn);
+
+  if (legal.length === 0) {
+    return inCheck ? -20000 + ply * 10 : -500 + ply * 5;
+  }
+
+  const sideSign = state.turn === 'w' ? 1 : -1;
+  const effectiveMaxDepth = inCheck ? ctx.maxQDepth + 1 : ctx.maxQDepth;
+
+  if (qDepth >= effectiveMaxDepth || (qDepth > 0 && ctx.budgetRemaining <= 0)) {
+    if (ctx.leafSamples && ctx.leafSamples.length < 256) {
+      ctx.leafSamples.push(state);
+    }
+    return Math.round(ctx.staticEvalWhite(state) * sideSign);
+  }
+
+  // Stand-pat is illegal when in check; expand ordered legal evasions instead.
+  if (inCheck) {
+    const maxEvasions = qDepth === 0 ? Math.max(ctx.maxBranch + 4, 8) : Math.max(ctx.maxBranch + 2, 6);
+    const evasions = orderInCheckEvasions(state, legal, focusHex, maxEvasions);
+    let best = -Infinity;
+    for (const entry of evasions) {
+      if (qDepth > 0 && ctx.budgetRemaining <= 0) break;
+      ctx.budgetRemaining--;
+      const next = entry.precomputedNext ?? applyMoveUnchecked(state, entry.move);
+      const score = -quiescenceAlphaBeta(
+        next,
+        -beta,
+        -alpha,
+        entry.move.to,
+        qDepth + 1,
+        ply + 1,
+        ctx
+      );
+      if (score > best) best = score;
+      if (score > alpha) alpha = score;
+      if (alpha >= beta) {
+        return beta;
+      }
+    }
+    if (best === -Infinity) {
+      return Math.round(ctx.staticEvalWhite(state) * sideSign);
+    }
+    return alpha;
+  }
+
+  if (ctx.leafSamples && ctx.leafSamples.length < 256) {
+    ctx.leafSamples.push(state);
+  }
+  const standPat = Math.round(ctx.staticEvalWhite(state) * sideSign);
+  if (standPat >= beta) {
+    return beta;
+  }
+  if (standPat > alpha) {
+    alpha = standPat;
+  }
+
+  const branch = Math.max(2, ctx.maxBranch - Math.floor(qDepth / 2));
+  const tacticalEntries = orderTacticalMoves(state, legal, focusHex, qDepth, branch);
+  for (const entry of tacticalEntries) {
+    if (qDepth > 0 && ctx.budgetRemaining <= 0) break;
+    ctx.budgetRemaining--;
+    const next = entry.precomputedNext ?? applyMoveUnchecked(state, entry.move);
+    const score = -quiescenceAlphaBeta(
+      next,
+      -beta,
+      -alpha,
+      entry.move.to,
+      qDepth + 1,
+      ply + 1,
+      ctx
+    );
+    if (score >= beta) {
+      return beta;
+    }
+    if (score > alpha) {
+      alpha = score;
+    }
+  }
+
+  return alpha;
+}
+

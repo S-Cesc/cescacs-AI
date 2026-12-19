@@ -265,6 +265,11 @@ export default function App() {
                   wiring.textController.submitMoveText(notation, { broadcast: true })
                 }
                 onLoadLineMoves={(moves) => wiring.textController.loadGame('', moves, true)}
+                onRecalibrateWeights={() =>
+                  wiring.openingBook.recalibrateWithEvaluator(
+                    wiring.coordinator.getBatchEvaluator()
+                  )
+                }
               />
             }
             evaluatorPanelSlot={

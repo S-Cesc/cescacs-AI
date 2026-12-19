@@ -41,21 +41,22 @@ Aquesta definició permet obtenir **exactament la mateixa clau de 64 bits** tant
 
 ### Implementació i format `cescacs-opening-book-v1`
 - **Hashing Zobrist (`src/core/zobrist.ts`)**: `computeZobristKey(state)` genera claus deterministes de 64 bits (SplitMix64 sobre `169 × 18` claus peça-hexcac + torn + 6 banderes `RKRrkr` + objectiu al pas/esquiu), i `canonicalPdtl4(state)` extreu els 4 primers camps del `PDTL`.
-- **Adaptador i repertori base (`src/adapters/openingBookAdapter.ts`)**: `CescacsOpeningBook` implementa `IOpeningBookPort` amb 8 línies inicials verificades (Ales Obliqües amb transposició Zobrist, Salts Triples Centrals i Lateral, Sistemes del Pegàs Occidental/Oriental i Cavalcada de Cavall), importació de línies `CTL-AN` / `CTL-PGN` i persistència JSON `cescacs-opening-book-v1`:
+- **Adaptador, persistència i repertori base calibrat (`src/adapters/openingBookAdapter.ts`)**: `CescacsOpeningBook` implementa `IOpeningBookPort` i desa les entrades a `localStorage` sota la clau `cescacs_opening_book_v1`. Inclou **10 línies inicials verificades** amb pesos calibrats segons els heurístics `weights-v4-troop-phase-threat-qsearch` (prioritzant les estructures de peons oblics/flanc i muralles amb elefant `140–105`, seguides dels salts triples/cavall `85–70`, i reduint els gàmbits primerencs de Pegàs a `45–40` per disciplina d'obertura), la transposició Zobrist exacta `0x1535c6a9ffbc4371`, `recalibrateWithEvaluator(...)` per recalcular pesos amb *Quiescence Search*, importació `CTL-AN` / `CTL-PGN` i persistència JSON `cescacs-opening-book-v1`:
   ```json
   {
     "format": "cescacs-opening-book-v1",
     "hashSpec": "zobrist-64bit-pdtl4-169x18",
+    "weightsVersion": "weights-v4-troop-phase-threat-qsearch",
     "entries": [
       {
-        "zobristHex": "0123456789abcdef",
+        "zobristHex": "1535c6a9ffbc4371",
         "canonicalPdtl4": "/28:v/.../ w RKRrkr -",
-        "moves": [{ "moveNotation": "I5‐K6", "weight": 120, "openingName": "Obertura de les Ales Obliqües" }]
+        "moves": [{ "moveNotation": "I5‐K6", "weight": 140, "openingName": "Obertura de les Ales Obliqües" }]
       }
     ]
   }
   ```
-- **Gestor interactiu (`Hex Prototype → Openings` i `Analysis`)**: Permet consultar les jugades del llibre per a la posició actual, jugar-les directament, ajustar pesos (`+10` / `-10`), desar la partida en curs com a nova línia del llibre, importar transcripcions i exportar el fitxer `cescacs-opening-book-v1.json`.
+- **Gestor interactiu (`Hex Prototype → Openings` i `Evaluate / Next Best Moves`)**: Permet consultar les jugades del llibre per a la posició actual, jugar-les directament, ajustar pesos (`+10` / `-10`), recalibrar pesos amb `Recalibrate (v4)`, desar la partida en curs com a nova línia, importar transcripcions i exportar `cescacs-opening-book-v1.json`.
 
 ---
 

@@ -1,9 +1,9 @@
 import { GameState, HexPiece, PieceColor, opponentOf } from '../core/gameState';
 import { hexKey } from '../core/hexCoords';
 import { BoardThreatAnalysis, analyzeThreatenedPieces } from '../core/positionAnalysis';
-import { generateAllLegalMoves, isKingInCheck } from '../core/ruleEngine';
+import { isKingInCheck } from '../core/ruleEngine';
+import { searchAlphaBetaWithQuiescence } from './alphaBetaSearch';
 import { CandidateMoveScore, IBatchEvaluator } from './ports';
-import { evaluateMoveSetsWithQuiescence } from './quiescenceSearch';
 
 export interface PieceForecastSummary {
   readonly fromHex: string;
@@ -77,24 +77,23 @@ export async function analyzeExplorationPosition(
   const activeColor = state.turn;
   const otherColor = opponentOf(activeColor);
 
-  const activeMoves = generateAllLegalMoves(state);
   const otherPerspectiveState: GameState = {
     ...state,
     turn: otherColor,
     enPassantField: '-',
   };
-  const otherMoves = generateAllLegalMoves(otherPerspectiveState);
 
-  const [activeScored, otherScored] = await evaluateMoveSetsWithQuiescence(
-    [
-      { rootState: state, moves: activeMoves },
-      { rootState: otherPerspectiveState, moves: otherMoves },
-    ],
-    evaluator
-  );
+  const activeSearch = await searchAlphaBetaWithQuiescence(state, evaluator, {
+    maxDepth: 3,
+    timeBudgetMs: 450,
+  });
+  const otherSearch = await searchAlphaBetaWithQuiescence(otherPerspectiveState, evaluator, {
+    maxDepth: 2,
+    timeBudgetMs: 350,
+  });
 
-  const activeSummary = summarizeMovesAndPieces(activeScored, topN);
-  const otherSummary = summarizeMovesAndPieces(otherScored, topN);
+  const activeSummary = summarizeMovesAndPieces(activeSearch.rankedMoves, topN);
+  const otherSummary = summarizeMovesAndPieces(otherSearch.rankedMoves, topN);
 
   return {
     threats,

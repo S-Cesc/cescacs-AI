@@ -39,11 +39,15 @@ export class CpuReferenceEvaluator implements IBatchEvaluator {
     return this.weights.version;
   }
 
+  public evaluateSingleSync(state: GameState): number {
+    return this.evaluateSingle(state);
+  }
+
   public async evaluateBatch(states: readonly GameState[]): Promise<readonly number[]> {
     return states.map((state) => this.evaluateSingle(state));
   }
 
-  private evaluateSingle(state: GameState): number {
+  public evaluateSingle(state: GameState): number {
     let score = 0;
     let rawCenterScore = 0;
     const whiteBishopColors = new Set<0 | 1 | 2>();

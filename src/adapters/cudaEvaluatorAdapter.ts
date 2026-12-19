@@ -46,6 +46,10 @@ export class CudaEvaluatorAdapter implements IBatchEvaluator {
     return this.weights.version;
   }
 
+  public evaluateSingleSync(state: GameState): number {
+    return this.cpuFallback.evaluateSingle(state);
+  }
+
   public getEndpointUrl(): string {
     return this.endpointUrl;
   }

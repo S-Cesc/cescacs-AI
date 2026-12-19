@@ -76,10 +76,19 @@ Definits a `src/adapters/cpuEvaluatorAdapter.ts` (`version: "weights-v4-troop-ph
 ### 3.3 Peces clavades relatives (`detectSoftPinsForSide`)
 - Detecta peces `X` interposades en els 12 rajos lliscants entre un atacant rival `A` i una peça aliada `Y` quan moure `X` exposa `Y` indefensa (`val(Y) > val(X)`) o atacable per una peça inferior (`val(A) < val(Y)`), descomptant els moviments descoberts de la mobilitat efectiva i sumant unitats de risc.
 
-### 3.4 Resolució d'escacs, captures i amenaces mitjançant Quiescence Search
-Les jugades amb **escac (amenaça al Rei)**, les captures d'una peça defensada (`isDefendedCaptureMove`), i les jugades que deixen la peça moguda en un hexcac atacat **indefensa** o atacada per una **peça rival de valor inferior** (`getLowestAttackerValue < val(peça)`) entren sempre a la **Quiescence Search** (`src/application/quiescenceSearch.ts`):
-- **Prohibició de *stand-pat* en escac i extensió d'escac**: quan el jugador al torn està en escac, no es permet el *stand-pat*; s'expandeixen les evasius legals amb `+1` ply d'extensió (`maxQDepth + 1`) i detecció immediata d'escac i mat (`±20000` cp).
-- **Pressupost propi per jugada**: `maxNodesPerMove = 24`, `maxQDepth = 4`, avaluant totes les fulles en un únic lot `IBatchEvaluator.evaluateBatch(...)`.
+### 3.4 Cerca Alfa-Beta, Ordenació Ràpida i Quiescence Search a les fulles
+El motor principal (`src/application/alphaBetaSearch.ts`) executa una **cerca Negamax Alfa-Beta amb *Iterative Deepening* (`depth 1 → 3`), *Principal Variation Search (PVS)* i *Transposition Table* Zobrist de 64 bits**:
+1. **Avaluació estàtica simplificada per a l'ordenació de moviments (`evaluatePositionFastForOrdering`)**:
+   - Als nodes interiors de l'arbre Alfa-Beta, l'ordenació combina la jugada *hash* de la TT, *MVV-LVA* (amb control puntual de defensa de l'hexcac destí), escacs/promocions, *Killer moves*, *History* i una **avaluació estàtica simplificada $O(\text{peces})$**:
+   - **Descarta els càlculs costosos** (reservats exclusivament per a les fulles de l'arbre): no genera pseudo-moviments per mesurar `mobilityDiff`, no construeix mapes d'atac de 169 hexcacs (`buildSideAttackCounts`), no escaneja rajos de clavades relatives (`detectSoftPinsForSide`) ni calcula mobilitat segura de rei, domini de cort complet o illes de peons $O(N^2)$.
+   - **Conserva els senyals significatius i molt eficients**: valor material, trio d'alfils de 3 colors, fases contínues i control del centre `F14`, disciplina d'obertura $O(1)$ de majors/pegassos, cadenes locals de peons/muralles amb elefants per consulta directa $O(1)$ al tauler, peons de flanc aïllats, avançament al final i seguretat/centralització bàsica del Rei.
+2. **Avaluació de les fulles de l'arbre Alfa-Beta (`remainingDepth === 0`)**:
+   - **Fulles tranquil·les**: reben l'**avaluació estàtica completa** (`CpuReferenceEvaluator` / `CudaEvaluatorAdapter`) incloent-hi mobilitat, mobilitat del rei, domini de la pròpia cort, clavades relatives, estructura completa de tropes, finals de McCooey i penalitzacions d'amenaça.
+   - **Fulles conflictives (crida reservada a la *Quiescence Search*, `quiescenceAlphaBeta`)**: la *Quiescence Search* **només** s'activa a les fulles de l'horitzó Alfa-Beta quan apareix un cas conflictiu:
+     1. **Escac** (en escac a l'arrel o escac donat al Rei rival — prohibint el *stand-pat* i ampliant el límit en `+1` ply per evadir l'escac o detectar escac i mat `±20000`),
+     2. **Captura d'una peça defensada** (`isDefendedCaptureMove`), o
+     3. **Peça moguda amenaçada** (aterra en hexcac atacat indefensa o defensada contra una peça rival de menor valor).
+   - La *Quiescence Search* utilitza finestres `[alpha, beta]` reals i pressupost acotat (`maxQDepth = 4`, `maxQNodesPerLeaf = 20`).
 
 ### 3.5 Estructura de tropes: Peons i Elefants (`troopStructureDiff`)
 A C'escacs, l'estructura de peons inclou també els **Elefants (`E`)**:

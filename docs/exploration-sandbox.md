@@ -52,11 +52,11 @@ Threat analysis runs **synchronously (`0 ms` lag)** on every move, undo, or jump
 
 At every sandbox step, `ExplorationBoardModal` triggers `boardController.analyzePositionForBothSides(currentState, 5)` (`src/application/explorationService.ts`):
 
-1. **Single Batched Evaluation (`IBatchEvaluator`)**:
-   - Generates all legal moves for the **side to move** (`activeMoves` -> `activeNextStates`).
-   - Constructs the **other player's immediate perspective** (`{ ...state, turn: opponentOf(state.turn), enPassantField: '-' }`) and generates `otherMoves` -> `otherNextStates`.
-   - Submits `[...activeNextStates, ...otherNextStates]` in **one single `evaluateBatch(...)` call**, meaning both CPU Reference and NVIDIA CUDA SoA (`CESC` binary HTTP bridge) evaluate both players' candidate futures in a single pass.
-2. **Best Pieces & Candidate Moves (`rankMovesAndPieces`)**:
+1. **Alpha-Beta + Horizon Quiescence Evaluation (`searchAlphaBetaWithQuiescence`)**:
+   - Runs Iterative Deepening Alpha-Beta search (`maxDepth: 3`, `450ms` budget) for the **side to move** (`activeSideForecast`).
+   - Constructs the **other player's immediate perspective** (`{ ...state, turn: opponentOf(state.turn), enPassantField: '-' }`) and runs Alpha-Beta search (`maxDepth: 2`, `350ms` budget) for `otherSideForecast`.
+   - Uses fast O(1)/O(pieces) simplified static move ordering inside Alpha-Beta nodes, full static evaluation on quiet horizon leaves, and `quiescenceAlphaBeta` exclusively on conflicting horizon leaves (check, capture of defended piece, or moved piece left threatened), while syncing frontier samples with `IBatchEvaluator` when CUDA is active.
+2. **Best Pieces & Candidate Moves (`summarizeMovesAndPieces`)**:
    - Scores each move from its own side's centipawn perspective (`* +1` for White, `* -1` for Black).
    - Aggregates **Best pieces to move** by distinct origin hex + piece type (e.g., `D (F3 → F11) · R (I3 → I9)`) alongside the top 5 candidate moves.
    - Draws **two distinct board arrows** (with an optional toggle for the opponent arrow):

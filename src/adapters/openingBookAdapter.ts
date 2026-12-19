@@ -1,9 +1,11 @@
 import {
+  IBatchEvaluator,
   IOpeningBookPort,
   OpeningBookArchiveV1,
   OpeningBookEntry,
   OpeningBookMoveCandidate,
 } from '../application/ports';
+import { evaluateMoveSetsWithQuiescence } from '../application/quiescenceSearch';
 import { GameState, INITIAL_CESCACS_PDTL, Move } from '../core/gameState';
 import {
   formatCtlAnMove,
@@ -36,58 +38,72 @@ export const STARTER_CESCACS_OPENINGS: readonly StarterOpeningSpec[] = [
   {
     id: 'ales-oblics',
     name: 'Obertura de les Ales Obliqües',
-    moves: ['I5-K6', 'GH26-I21', 'C5-B6', 'GD26-C21'],
-    weight: 120,
-    description: 'Desplegament ràpid dels peons oblics per activar columnes laterals i ales.',
+    moves: ['I5-K6', 'I23-K22', 'C5-B6', 'C23-B22'],
+    weight: 140,
+    description: 'Desplegament simètric dels peons oblics connectant els peons de flanc (0 cp d’equilibri v4).',
   },
   {
     id: 'transposicio-ales',
     name: 'Variant Inversa de les Ales (Transposició)',
-    moves: ['C5-B6', 'GD26-C21', 'I5-K6', 'GC21-E15'],
-    weight: 110,
-    description: 'Ordre invers cap a les mateixes posicions via transposició Zobrist de 64 bits.',
+    moves: ['C5-B6', 'C23-B22', 'I5-K6', 'I23-K22'],
+    weight: 135,
+    description: 'Ordre invers cap a la mateixa posició via transposició Zobrist de 64 bits (0x1535c6a9ffbc4371).',
+  },
+  {
+    id: 'muralla-ala-rei',
+    name: "Muralla de l'Ala de Rei",
+    moves: ['I5-K6', 'H22-I21', 'H6-I7', 'I23-K22'],
+    weight: 120,
+    description: 'Cadena de peons sòlida a l’ala de Rei consolidant les columnes H i I.',
+  },
+  {
+    id: 'flanc-dama-b4',
+    name: 'Avanç de Flanc de Dama (B4)',
+    moves: ['B4-B8', 'I23-K22', 'C5-B6', 'B24-B20'],
+    weight: 115,
+    description: 'Activació immediata del peó de flanc B4 per eliminar l’aïllament inicial.',
+  },
+  {
+    id: 'elefant-suport',
+    name: "Sistema de Muralla amb Elefant",
+    moves: ['EH4-I7', 'I23-K22', 'I5-K6', 'EH24-I21'],
+    weight: 105,
+    description: 'Desplegament d’elefants protegint les cadenes de peons sense mobilitzar peces majors.',
   },
   {
     id: 'triple-dama',
     name: 'Salt Triple Central de Dama',
     moves: ['E7-E13', 'JF22-H16', 'JF4-E7', 'I23-K22'],
-    weight: 95,
-    description: 'Ocupació immediata del centre amb el salt triple del peó E7 i desenvolupament d’alfil.',
+    weight: 85,
+    description: 'Ocupació central amb salt triple del peó E7 i contrajoc ràpid d’alfils.',
   },
   {
     id: 'triple-rei',
     name: 'Salt Triple Central de Rei',
-    moves: ['G7-G13', 'I23-K22', 'GH2-G7', 'RI25-I13'],
-    weight: 95,
-    description: 'Avanç central simètric amb activació del Pegàs i ruptura lateral de Torre.',
-  },
-  {
-    id: 'pegas-occidental',
-    name: 'Sistema del Pegàs Occidental',
-    moves: ['GD2-C7', 'I23-K22', 'GH2-I7', 'RI25-I13'],
-    weight: 90,
-    description: 'Desenvolupament coordinat dels dos Pegàs controlant diagonals i salts abans dels peons.',
-  },
-  {
-    id: 'pegas-oriental',
-    name: 'Sistema del Pegàs Oriental',
-    moves: ['GH2-I7', 'C23-B22', 'GD2-C7', 'RC25-C13'],
-    weight: 85,
-    description: 'Resposta asimètrica amb pressió directa de la Torre negra sobre la columna C.',
+    moves: ['G7-G13', 'I23-K22', 'H6-I7', 'JF22-H16'],
+    weight: 80,
+    description: 'Avanç central simètric amb reforç de peons i desenvolupament d’alfil.',
   },
   {
     id: 'cavall-oriental',
-    name: 'Cavalcada de Cavall Oriental',
-    moves: ['NG3-L11', 'C23-B22', 'E7-E13'],
+    name: 'Sortida de Cavall Oriental',
+    moves: ['NG3-L11', 'C23-B22', 'I5-K6', 'D22-C21'],
     weight: 70,
-    description: 'Activació immediata del Cavall cap a L11 combinada amb avanç central.',
+    description: 'Desenvolupament lateral de Cavall combinat amb defensa de l’ala de Rei.',
   },
   {
-    id: 'triple-lateral',
-    name: "Salt Triple Lateral d'Àliga",
-    moves: ['I5-I11', 'I23-I17', 'GH2-I7'],
-    weight: 65,
-    description: 'Lluita oberta pel control avançat de la columna I.',
+    id: 'pegas-occidental',
+    name: 'Gàmbit del Pegàs Occidental',
+    moves: ['GD2-C7', 'I23-K22', 'C5-B6', 'C23-B22'],
+    weight: 45,
+    description: 'Mobilització primerenca de Pegàs (ponderació reduïda per disciplina d’obertura v4).',
+  },
+  {
+    id: 'pegas-oriental',
+    name: 'Gàmbit del Pegàs Oriental',
+    moves: ['GH2-I7', 'C23-B22', 'I5-K6', 'I23-K22'],
+    weight: 40,
+    description: 'Sortida primerenca de Pegàs oriental (ponderació reduïda per disciplina d’obertura v4).',
   },
 ];
 
@@ -100,6 +116,7 @@ interface MutableBookEntry {
 export class CescacsOpeningBook implements IOpeningBookPort {
   private readonly entries = new Map<string, MutableBookEntry>();
   private readonly listeners = new Set<() => void>();
+  private weightsVersion = 'weights-v4-troop-phase-threat-qsearch';
 
   constructor(loadSaved = true) {
     if (loadSaved && this.tryLoadFromStorage()) {
@@ -146,6 +163,7 @@ export class CescacsOpeningBook implements IOpeningBookPort {
 
   public seedStarterBook(notify = true): void {
     this.entries.clear();
+    this.weightsVersion = 'weights-v4-troop-phase-threat-qsearch';
     for (const spec of STARTER_CESCACS_OPENINGS) {
       this.recordLineFromNotationList('', spec.moves, {
         openingName: spec.name,
@@ -157,6 +175,52 @@ export class CescacsOpeningBook implements IOpeningBookPort {
     }
     if (notify) this.emit();
     else this.saveToStorage();
+  }
+
+  public async recalibrateWithEvaluator(
+    evaluator: IBatchEvaluator
+  ): Promise<{ updatedEntries: number; weightsVersion: string }> {
+    const requests: { rootState: GameState; moves: Move[] }[] = [];
+    const matchedEntries: MutableBookEntry[] = [];
+
+    for (const entry of this.entries.values()) {
+      const parsed = parsePdtl(`${entry.canonicalPdtl4} 0 1`);
+      if (!parsed.ok) continue;
+      const legal = generateAllLegalMoves(parsed.state);
+      const bookMoves: Move[] = [];
+      for (const bm of entry.moves) {
+        const legalMatch = legal.find((m) => formatCtlAnMove(m) === bm.moveNotation);
+        if (legalMatch) bookMoves.push(legalMatch);
+      }
+      if (bookMoves.length > 0) {
+        requests.push({ rootState: parsed.state, moves: bookMoves });
+        matchedEntries.push(entry);
+      }
+    }
+
+    if (requests.length === 0) {
+      return { updatedEntries: 0, weightsVersion: evaluator.weightsVersion };
+    }
+
+    const evaluatedSets = await evaluateMoveSetsWithQuiescence(requests, evaluator);
+    for (let i = 0; i < matchedEntries.length; i++) {
+      const entry = matchedEntries[i];
+      const ranked = evaluatedSets[i];
+      const scoreByNotation = new Map(ranked.map((r) => [r.notation, r.scoreCentipawns]));
+
+      entry.moves = entry.moves
+        .map((m) => {
+          const cp = scoreByNotation.get(m.moveNotation);
+          if (cp === undefined) return m;
+          const calibratedWeight = Math.max(10, Math.min(300, Math.round(70 + cp * 0.45)));
+          return { ...m, weight: calibratedWeight };
+        })
+        .sort((a, b) => b.weight - a.weight);
+    }
+
+    this.weightsVersion = evaluator.weightsVersion;
+    this.emit();
+    return { updatedEntries: matchedEntries.length, weightsVersion: this.weightsVersion };
   }
 
   public clearBook(): void {
@@ -418,6 +482,7 @@ export class CescacsOpeningBook implements IOpeningBookPort {
     const archive: OpeningBookArchiveV1 = {
       format: 'cescacs-opening-book-v1',
       hashSpec: 'zobrist-64bit-pdtl4-169x18',
+      weightsVersion: this.weightsVersion,
       updatedAtIso: new Date().toISOString(),
       entries,
     };
@@ -441,6 +506,9 @@ export class CescacsOpeningBook implements IOpeningBookPort {
 
       if (mode === 'replace') {
         this.entries.clear();
+        if (parsed.weightsVersion) {
+          this.weightsVersion = parsed.weightsVersion;
+        }
       }
 
       let count = 0;

@@ -6,6 +6,7 @@ export interface CandidateMoveScore {
   readonly scoreCentipawns: number;
   readonly notation: string;
   readonly resolvedViaQuiescence?: boolean;
+  readonly searchDepth?: number;
 }
 
 export interface AvailableCastlingViewModel {
@@ -124,6 +125,7 @@ export interface IBatchEvaluator {
   readonly backendName: string;
   readonly weightsVersion: string;
   evaluateBatch(states: readonly GameState[]): Promise<readonly number[]>;
+  evaluateSingleSync?(state: GameState): number;
 }
 
 export interface OpeningBookMoveCandidate {
@@ -142,6 +144,7 @@ export interface OpeningBookEntry {
 export interface OpeningBookArchiveV1 {
   readonly format: 'cescacs-opening-book-v1';
   readonly hashSpec: 'zobrist-64bit-pdtl4-169x18';
+  readonly weightsVersion?: string;
   readonly updatedAtIso: string;
   readonly entries: readonly OpeningBookEntry[];
 }

@@ -750,7 +750,7 @@ export function applyMoveUnchecked(state: GameState, move: Move): GameState {
   };
 }
 
-function findForcedDelayedPromotions(state: GameState): Move[] {
+export function findForcedDelayedPromotions(state: GameState): Move[] {
   if (isKingInCheck(state, state.turn)) return [];
 
   for (const [key, piece] of state.board.entries()) {
@@ -820,6 +820,25 @@ export function generateAllLegalMoves(state: GameState): Move[] {
     }
   }
   return all;
+}
+
+export function hasAnyLegalMove(state: GameState): boolean {
+  const forced = findForcedDelayedPromotions(state);
+  if (forced.length > 0) return true;
+
+  for (const [key, piece] of state.board.entries()) {
+    if (piece.color !== state.turn) continue;
+    const from = parseCtl(key);
+    if (!from) continue;
+    const pseudo = generatePseudoMovesForSquare(state, from, piece);
+    for (const move of pseudo) {
+      const next = applyMoveUnchecked(state, move);
+      if (!isKingInCheck(next, piece.color)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export function validateAndApplyMove(
