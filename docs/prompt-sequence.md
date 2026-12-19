@@ -402,11 +402,11 @@ Worked for 3min 47s
 
 Tens tota la raó: he consultat la documentació oficial de regles i enrocs (index.en.html i en/castling.html), l'he afegida a docs/rules.md i he reescrit completament el motor de regles del prototipus per implementar amb precisió totes les mecàniques de C'escacs:
 
-    Peons: pas d'1 o 2 caselles (des de qualsevol posició), moviment oblic sense captura de 60°, triple pas inicial només des dels 8 hexcacs inicials (excloent les columnes A, F i L), captura diagonal de 30°, captura al pas (@ / @@), captura del peó esquiu (@), promoció només a peces recuperables del mateix color (sense elefants i respectant el color de l'alfil), peó en espera de promoció (=&) i promoció forçada quan una peça torna a ser recuperable sense escac.
+- Peons: pas d'1 o 2 caselles (des de qualsevol posició), moviment oblic sense captura de 60°, triple pas inicial només des dels 8 hexcacs inicials (excloent les columnes A, F i L), captura diagonal de 30°, captura al pas (@ / @@), captura del peó esquiu (@), promoció només a peces recuperables del mateix color (sense elefants i respectant el color de l'alfil), peó en espera de promoció (=&) i promoció forçada quan una peça torna a ser recuperable sense escac.
 
-    Elefants, Cavalls, Pegasus i Víbries: elefant amb 6 moviments (1 o 2 passos ortogonals endavant + 4 potes diagonals), cavall amb els 12 salts i les 12 cavalcades (sense captura i amb casella intermèdia lliure), i pegasus/víbria sense cavalcada.
+- Elefants, Cavalls, Pegasus i Víbries: elefant amb 6 moviments (1 o 2 passos ortogonals endavant + 4 potes diagonals), cavall amb els 12 salts i les 12 cavalcades (sense captura i amb casella intermèdia lliure), i pegasus/víbria sense cavalcada.
 
-    Salt del rei i enrocs: els 5 salts del rei (amb captura permesa si no està en escac), els 19 enrocs simples (KRK / KRD) i els 5 enrocs dobles (KRR), verificant que la casella destí del rei no estigui amenaçada ni abans ni després de l'enroc.
+- Salt del rei i enrocs: els 5 salts del rei (amb captura permesa si no està en escac), els 19 enrocs simples (KRK / KRD) i els 5 enrocs dobles (KRR), verificant que la casella destí del rei no estigui amenaçada ni abans ni després de l'enroc.
 
 A més, he verificat el motor reproduint íntegrament les 69 jugades de la partida oficial Cescacs-A0001-44 i provant els casos de peó esquiu, promoció en espera (=&), promoció forçada i enroc doble (KRR-FGG).
 
@@ -419,19 +419,19 @@ Worked for 2min 18s
 
 He afegit l'arquitectura de xarxa per a l'aplicació web estàtica darrere del port INetworkTransport (documentada a docs/networking.md i integrada al panell Multiplayer Network del prototipus), amb validació local idempotent dels moviments remots:
 
-    Mateixa xarxa local (Wi-Fi / LAN sense servidor):
+#### 1. Mateixa xarxa local (Wi-Fi / LAN sense servidor):
 
-        WebRTC P2P (WebRtcLanTransport): Utilitza RTCPeerConnection i RTCDataChannel amb candidats ICE locals (iceServers: []) perquè un portàtil i un mòbil a la mateixa Wi-Fi es connectin directament intercanviant el token Offer / Answer (copiar/enganxar), sense cap servidor intermediari.
+- **WebRTC P2P** (WebRtcLanTransport): Utilitza RTCPeerConnection i RTCDataChannel amb candidats ICE locals (iceServers: []) perquè un portàtil i un mòbil a la mateixa Wi-Fi es connectin directament intercanviant el token Offer / Answer (copiar/enganxar), sense cap servidor intermediari.
 
-        Pestanyes del mateix navegador (BroadcastNetworkTransport): Utilitza BroadcastChannel per sincronitzar partides en directe entre dues pestanyes del mateix dispositiu.
+- **Pestanyes del mateix navegador** (BroadcastNetworkTransport): Utilitza BroadcastChannel per sincronitzar partides en directe entre dues pestanyes del mateix dispositiu.
 
-        Relay WebSocket opcional (WebSocketNetworkTransport): Per connectar-se a un relé local (ws://...) si es vol emparellament automàtic a la xarxa local.
+- **Relay WebSocket opcional** (WebSocketNetworkTransport): Per connectar-se a un relé local (ws://...) si es vol emparellament automàtic a la xarxa local.
 
-    Bluetooth (WebBluetoothNetworkAdapter):
+#### 2. Bluetooth (WebBluetoothNetworkAdapter):
 
-        Implementat amb Web Bluetooth API (navigator.bluetooth) en mode GATT Central, amb fragmentació JSON de 20 bytes sobre un servei BLE dedicat (7c657363-6163-7300-0000-000000000001).
+- Implementat amb **Web Bluetooth API** (navigator.bluetooth) en mode GATT Central, amb fragmentació JSON de 20 bytes sobre un servei BLE dedicat (7c657363-6163-7300-0000-000000000001).
 
-        Limitació important del navegador: els navegadors web (Chrome/Edge a escriptori i Android; Safari iOS no ho suporta de forma nativa) només poden actuar com a GATT Central (client) i no com a GATT Peripheral (servidor), per la qual cosa la comunicació BLE directa requereix que almenys un dels extrems executi un pont/perifèric BLE natiu que exposi aquest servei (mentre que entre dos navegadors a la mateixa Wi-Fi, WebRTC LAN funciona directament sense cap programari addicional).
+- Limitació important del navegador: els navegadors web (Chrome/Edge a escriptori i Android; Safari iOS no ho suporta de forma nativa) només poden actuar com a **GATT Central (client)** i no com a **GATT Peripheral (servidor)**, per la qual cosa la comunicació BLE directa requereix que almenys un dels extrems executi un pont/perifèric BLE natiu que exposi aquest servei (mentre que entre dos navegadors a la mateixa Wi-Fi, **WebRTC LAN** funciona directament sense cap programari addicional).
 
 ---
 
@@ -450,37 +450,38 @@ Ran for 8s
 Worked for 8s
 
 Gràcies a l'Arquitectura Neta, només has de tocar la Capa 4 (src/infrastructure/ i el cablejat a src/App.tsx). Les capes src/core/, src/application/ i src/adapters/ es mantenen intactes.
-Què has de substituir o connectar
 
-    La teva interfície del tauler (substitueix src/infrastructure/HexBoardUI.tsx):
+#### Què has de substituir o connectar
 
-        Entrada per pintar: Rep l'objecte BoardViewModel (src/application/ports.ts), que ja porta els 169 hexcacs (cells amb coordenades CTL, color 0|1|2, peça, selecció, destins legals i últim moviment), pdtlString, moveLog, candidateMoves, availableCastlings i pendingPromotion.
+1. **La teva interfície del tauler (substitueix src/infrastructure/HexBoardUI.tsx)**:
 
-        Accions de l'usuari: Connecta els teus esdeveniments (clics/arrossegament o caixes de text) als controladors:
+   - **Entrada per pintar**: Rep l'objecte BoardViewModel (src/application/ports.ts), que ja porta els 169 hexcacs (cells amb coordenades CTL, color 0|1|2, peça, selecció, destins legals i últim moviment), pdtlString, moveLog, candidateMoves, availableCastlings i pendingPromotion.
 
-            boardController.handleHexClick({ q, line })
+   - **Accions de l'usuari**: Connecta els teus esdeveniments (clics/arrossegament o caixes de text) als controladors:
 
-            boardController.handleConfirmPromotion(pieceType)
+     - boardController.handleHexClick({ q, line })
 
-            boardController.handleCastling(code)
+     - boardController.handleConfirmPromotion(pieceType)
 
-            boardController.handleEvaluateBestMoves()
+     - boardController.handleCastling(code)
 
-            textController.submitMoveText(textCtlAn)
+     - boardController.handleEvaluateBestMoves()
 
-            textController.applySetupText(textPdtl)
+     - textController.submitMoveText(textCtlAn)
 
-    La teva interfície de xarxa (opcional, substitueix src/infrastructure/NetworkPanel.tsx):
+     - textController.applySetupText(textPdtl)
 
-        Si fas servir una altra UI per Bluetooth / Wi-Fi LAN / WebSocket, només cal cridar els mètodes dels adaptadors (webRtcTransport, bluetoothTransport, broadcastTransport, webSocketTransport), canviar el transport actiu amb switchableTransport.setTransport(...) i subscriure't a subscribeState(...).
+2. **La teva interfície de xarxa (opcional, substitueix src/infrastructure/NetworkPanel.tsx)**:
 
-    El punt d'entrada (src/App.tsx):
+   - Si fas servir una altra UI per Bluetooth / Wi-Fi LAN / WebSocket, només cal cridar els mètodes dels adaptadors (webRtcTransport, bluetoothTransport, broadcastTransport, webSocketTransport), canviar el transport actiu amb switchableTransport.setTransport(...) i subscriure't a subscribeState(...).
 
-        Elimina les pestanyes de documentació (ContextViewer, NotationDocsViewer, la vista de capes) si no les vols a l'app final, mantén la inicialització de BoardPresenter, GameCoordinator, BoardController i TextCommandController, i renderitza directament el teu component passat-li el viewModel i els controladors.
+3. **El punt d'entrada (src/App.tsx)**:
 
-    Només si la teva UI necessita dades visuals noves:
+   - Elimina les pestanyes de documentació (ContextViewer, NotationDocsViewer, la vista de capes) si no les vols a l'app final, mantén la inicialització de BoardPresenter, GameCoordinator, BoardController i TextCommandController, i renderitza directament el teu component passat-li el viewModel i els controladors.
 
-        Si vols mostrar peces capturades, rellotges, fletxes d'escac o lletres [Redefine], afegeix aquests camps al BoardViewModel (src/application/ports.ts) i calcula'ls dins BoardPresenter (src/adapters/boardPresenter.ts), mai dins el component visual.
+4. **Només si la teva UI necessita dades visuals noves**:
+
+   - Si vols mostrar peces capturades, rellotges, fletxes d'escac o lletres [Redefine], afegeix aquests camps al BoardViewModel (src/application/ports.ts) i calcula'ls dins BoardPresenter (src/adapters/boardPresenter.ts), mai dins el component visual.
 
 ---
 
@@ -500,11 +501,11 @@ Worked for 14h 24min 46s
 
 S'han incorporat totes les opcions sol·licitades mantenint l'arquitectura neta i la sincronització entre la interfície gràfica i la remota:
 
-    Entrada manual i per email: A la pestanya Play & Email pots introduir jugades manualment en notació CTL-AN (incloent-hi línies numerades copiades d'un correu com 1. E7-E13), copiar el resum preparat per enviar per correu o obrir directament el client d'email amb la jugada i el PDTL resultant.
+- **Entrada manual i per email**: A la pestanya Play & Email pots introduir jugades manualment en notació CTL-AN (incloent-hi línies numerades copiades d'un correu com 1. E7-E13), copiar el resum preparat per enviar per correu o obrir directament el client d'email amb la jugada i el PDTL resultant.
 
-    Posició inicial personalitzada i gestió de posicions (.pdtl): Pots establir una posició inicial diferent tant visualment sobre el tauler (Setup Position) com mitjançant text PDTL, així com desar la posició actual en un fitxer .pdtl o carregar-ne una de desada.
+- **Posició inicial personalitzada i gestió de posicions (.pdtl)**: Pots establir una posició inicial diferent tant visualment sobre el tauler (Setup Position) com mitjançant text PDTL, així com desar la posició actual en un fitxer .pdtl o carregar-ne una de desada.
 
-    Desar i carregar partides completes: A la pestanya Game File pots desar i carregar partides (en JSON o transcripció de text) amb initialPdtl buit ("") quan parteix de la posició inicial per defecte, o amb el PDTL personalitzat si s'ha modificat, seguit de tots els moviments posteriors. Un cop carregada o inicialitzada una posició o partida, se sincronitza automàticament amb el rival connectat (i també manualment des del botó Sync Current Game del panell de xarxa) perquè tant la GUI com la interfície remota puguin continuar jugant immediatament.
+- **Desar i carregar partides completes**: A la pestanya Game File pots desar i carregar partides (en JSON o transcripció de text) amb initialPdtl buit ("") quan parteix de la posició inicial per defecte, o amb el PDTL personalitzat si s'ha modificat, seguit de tots els moviments posteriors. Un cop carregada o inicialitzada una posició o partida, se sincronitza automàticament amb el rival connectat (i també manualment des del botó Sync Current Game del panell de xarxa) perquè tant la GUI com la interfície remota puguin continuar jugant immediatament.
 
 ---
 
@@ -560,9 +561,9 @@ Worked for 1min 5s
 
 Faltava actualitzar la documentació amb les últimes funcionalitats afegides, i ja ha quedat tot completament documentat:
 
-    docs/email-and-games.md (també accessible a la pestanya Docs): detalla l'entrada manual i enviament per email (CTL-AN, prefixos numerats, mailto:), l'editor visual i textual de posicions inicials personalitzades, el desat/càrrega de posicions .pdtl i el format de partides desades (cescacs-game-v1 amb initialPdtl buit per defecte + moviments).
+- docs/email-and-games.md (també accessible a la pestanya Docs): detalla l'entrada manual i enviament per email (CTL-AN, prefixos numerats, mailto:), l'editor visual i textual de posicions inicials personalitzades, el desat/càrrega de posicions .pdtl i el format de partides desades (cescacs-game-v1 amb initialPdtl buit per defecte + moviments).
 
-    docs/networking.md, docs/custom-ui.md i context.md: actualitzats amb el nou missatge GAME_SYNC, syncGameToNetwork(), gameArchive.ts, PositionEditorBar.tsx i els nous camps i mètodes de BoardViewModel i TextCommandController.
+- docs/networking.md, docs/custom-ui.md i context.md: actualitzats amb el nou missatge GAME_SYNC, syncGameToNetwork(), gameArchive.ts, PositionEditorBar.tsx i els nous camps i mètodes de BoardViewModel i TextCommandController.
 
 ---
 
@@ -598,11 +599,11 @@ Worked for 33s
 
 S'ha afegit la implementació completa de CUDA i la comunicació amb la infraestructura, juntament amb tota la seva documentació:
 
-    Servidor i kernel CUDA (cuda/): cescacs_soa.h, cescacs_eval.cu (memòria __constant__, buffers fixats amb cudaMallocHost, doble buffering amb cudaStream_t i lectures coalescents SoA alineades a warp), cescacs_cuda_server.cpp (/health i /evaluate-batch binari) i els fitxers de compilació Makefile i CMakeLists.txt.
+- **Servidor i kernel CUDA** (cuda/): cescacs_soa.h, cescacs_eval.cu (memòria __constant__, buffers fixats amb cudaMallocHost, doble buffering amb cudaStream_t i lectures coalescents SoA alineades a warp), cescacs_cuda_server.cpp (/health i /evaluate-batch binari) i els fitxers de compilació Makefile i CMakeLists.txt.
 
-    Comunicació TypeScript i UI (src/adapters/ i src/infrastructure/): El còdec binari cudaSoaCodec.ts (CESC v1), l'adaptador CudaEvaluatorAdapter (amb comprovació /health i fallback opcional a CPU), el selector en temps real SwitchableBatchEvaluator i el panell EvaluatorPanel.tsx dins la pestanya Analysis.
+- **Comunicació TypeScript i UI** (src/adapters/ i src/infrastructure/): El còdec binari cudaSoaCodec.ts (CESC v1), l'adaptador CudaEvaluatorAdapter (amb comprovació /health i fallback opcional a CPU), el selector en temps real SwitchableBatchEvaluator i el panell EvaluatorPanel.tsx dins la pestanya Analysis.
 
-    Documentació: S'ha creat docs/cuda-infrastructure.md (accessible, copiable i descarregable a la pestanya Docs) detallant el format binari SoA, el disseny del kernel, la compilació amb nvcc, l'execució amb numactl en doble Xeon i la connexió des de la web; i s'han actualitzat docs/custom-ui.md, context.md i README.md.
+- **Documentació**: S'ha creat docs/cuda-infrastructure.md (accessible, copiable i descarregable a la pestanya Docs) detallant el format binari SoA, el disseny del kernel, la compilació amb nvcc, l'execució amb numactl en doble Xeon i la connexió des de la web; i s'han actualitzat docs/custom-ui.md, context.md i README.md.
 
 ---
 
@@ -651,10 +652,10 @@ Gemini 4 Hydrogen
 Ran for 2min 49s
 Worked for 2min 48s
 
-    Export attack check and add threat analysisListo
-    Build exploration forecast service and controller hooksListo
-    Create interactive exploration hex board modalListo
-    Wire exploration trigger and verify buildListo
+- Export attack check and add threat analysisListo
+- Build exploration forecast service and controller hooksListo
+- Create interactive exploration hex board modalListo
+- Wire exploration trigger and verify buildListo
 
 S'ha afegit al GUI el botó Explore Board dins de la barra del tauler principal (Hex Prototype), que obre un nou hexcaquer d'exploració aïllat amb una còpia exacta de la posició actual sense alterar la partida en curs ni enviar jugades per xarxa. S'hi poden provar línies de moviments i respostes de l'oponent amb profunditat configurable (il·limitada per defecte, o limitada a 8 moviments / 16 semimoviments, 12 moviments o 8 semimoviments) i desfer jugades o saltar enrere fins a la posició arrel bloquejada, sense poder retrocedir mai més enrere del punt d'obertura. En cada posició s'hi mostren en temps real totes les peces amenaçades (indicant visualment al tauler i al llistat si estan indefenses o defensades i qui les ataca) i una previsió dual de les millors peces i moviments a fer a continuació tant per al jugador que té el torn com per a l'oponent.
 
@@ -665,9 +666,9 @@ Gemini 4 Hydrogen
 Ran for 47s
 Worked for 47s
 
-    Write exploration sandbox documentationListo
-    Update README, context, and UI layer docsListo
-    Verify build and type-checkListo
+- Write exploration sandbox documentationListo
+- Update README, context, and UI layer docsListo
+- Verify build and type-checkListo
 
 No ho havia documentat en el missatge anterior, però ja he afegit tota la documentació corresponent a docs/exploration-sandbox.md i l'he enllaçada dins la pestanya Docs de la interfície web. També s'han actualitzat el README.md, l'especificació arquitectònica a context.md, la guia docs/custom-ui.md i el resum de capes a Clean Layers.
 
@@ -678,9 +679,9 @@ Gemini 4 Hydrogen
 Ran for 3min 27s
 Worked for 3min 27s
 
-    Update EvaluatorWeights and build heuristic feature extractorListo
-    Upgrade CPU evaluator and add Quiescence SearchListo
-    Update CUDA SoA codec and GPU kernelListo
-    Wire Quiescence Search and update docsListo
+- Update EvaluatorWeights and build heuristic feature extractorListo
+- Upgrade CPU evaluator and add Quiescence SearchListo
+- Update CUDA SoA codec and GPU kernelListo
+- Wire Quiescence Search and update docsListo
 
 S'han actualitzat els heurístics (versió weights-v3-king-court-pin-qsearch) tant al motor CPU de referència com al protocol binari CUDA CESC SoA v2, incorporant la mobilitat segura del Rei (kingMobilityWeight), el domini de la pròpia cort (line <= 8 per a Blanques i line >= 20 per a Negres) i la detecció de peces clavades relatives (softPinPenaltyWeight), que descompta de la mobilitat les jugades que descobreixen una peça superior indefensa o atacable per una peça rival de menor valor. A més, s'ha integrat una Quiescence Search per lots tant a l'avaluador principal com al tauler d'exploració perquè tota captura d'una peça defensada es resolgui fins a una posició tranquil·la abans de puntuar-la. Tots els valors inicials, fórmules i formats actualitzats han quedat documentats a docs/heuristics-and-learning.md, docs/cuda-infrastructure.md i context.md.
