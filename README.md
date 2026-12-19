@@ -102,7 +102,7 @@ After upgrading to a newer GPU, run `make clean && make GPU_ARCH=native` to emit
 │   ├── networking.md          # Static-web WebRTC LAN, Bluetooth LE & WebSocket transport spec
 │   ├── email-and-games.md     # Email correspondence, custom setup, .pdtl & game archive formats
 │   ├── cuda-infrastructure.md # CUDA SoA kernel, binary protocol & NUMA workstation guide
-│   ├── heuristics-and-learning.md # Heuristic weights, initial values & self-learning pipeline
+│   ├── heuristics-and-learning.md # Heuristic weights, initial values, pins, Quiescence Search & self-learning
 │   ├── openings-and-endgames.md # Opening book, Zobrist keys & endgame tablebases spec
 │   └── custom-ui.md           # Developer guide (Catalan) for replacing the prototype UI
 └── src/

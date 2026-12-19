@@ -1,6 +1,6 @@
-# C'escacs: Gestió d'Heurístics, Valors Inicials, Clavades i Quiescence Search
+# C'escacs: Gestió d'Heurístics, Valors Inicials, Estructures, Fases i Quiescence Search
 
-Aquest document especifica com es gestionen les funcions heurístiques d'avaluació, quins són els seus **valors inicials exactes** en centipeons (`weights-v3-king-court-pin-qsearch`), com s'avaluen la mobilitat del rei, el domini de la pròpia cort, les peces clavades relatives i la resolució tàctica mitjançant **Quiescence Search**, i com s'executa el flux d'aprenentatge (*self-play*) sense recompilar el kernel CUDA.
+Aquest document especifica com es gestionen les funcions heurístiques d'avaluació, quins són els seus **valors inicials exactes** en centipeons (`weights-v4-troop-phase-threat-qsearch`), l'estructura de tropes (peons + elefants), les fases progressives de la partida, les penalitzacions de peces amenaçades, la resolució tàctica mitjançant **Quiescence Search** i el flux d'aprenentatge (*self-play*) sense recompilar el kernel CUDA.
 
 ---
 
@@ -18,18 +18,22 @@ export interface EvaluatorWeights {
   readonly kingMobilityWeight: number;
   readonly ownCourtControlWeight: number;
   readonly softPinPenaltyWeight: number;
+  readonly troopStructureWeight: number;
+  readonly openingDisciplineWeight: number;
+  readonly endgamePawnWeight: number;
+  readonly threatPenaltyWeight: number;
 }
 ```
 
 ### Injecció en CPU i CUDA sense recompilar
 - **Extracció de característiques (`src/core/heuristicFeatures.ts`)**: funció pura compartida `extractPositionHeuristicFeatures(state)` utilitzada tant pel motor CPU (`CpuReferenceEvaluator`) com per l'empaquetador CUDA (`cudaSoaCodec.ts`), garantint paritat bit a bit.
-- **CUDA (`CudaEvaluatorAdapter` + `cuda/cescacs_eval.cu`)**: cada paquet binari `CESC` v2 enviat a `/evaluate-batch` inclou una capçalera `EvaluatorWeightsWire` (64 bytes, 16 × `int32`) amb tots els pesos actuals. El servidor CUDA els copia dinàmicament a memòria `__constant__` (`d_material`, `d_three_bishop_bonus`, `d_center_bonus_per_ring`, `d_mobility_weight`, `d_king_mobility_weight`, `d_own_court_weight`, `d_soft_pin_penalty_weight`), de manera que **es poden entrenar o ajustar noves versions de pesos sense recompilar el binari `.cu`**.
+- **CUDA (`CudaEvaluatorAdapter` + `cuda/cescacs_eval.cu`)**: cada paquet binari `CESC` v3 enviat a `/evaluate-batch` inclou una capçalera `EvaluatorWeightsWire` (80 bytes, 20 × `int32`) amb tots els pesos actuals. El servidor CUDA els copia dinàmicament a memòria `__constant__`, de manera que **es poden entrenar o ajustar noves versions de pesos sense recompilar el binari `.cu`**.
 
 ---
 
 ## 2. Valors inicials per defecte (`DEFAULT_HEURISTIC_WEIGHTS`)
 
-Definits a `src/adapters/cpuEvaluatorAdapter.ts` (`version: "weights-v3-king-court-pin-qsearch"`), calibrats en **centipeons** (`1 punt oficial = 100 cp`):
+Definits a `src/adapters/cpuEvaluatorAdapter.ts` (`version: "weights-v4-troop-phase-threat-qsearch"`), calibrats en **centipeons** (`1 punt oficial = 100 cp`):
 
 ### Valor material inicial per peça
 | Peça | Codi | Valor oficial (pts) | Valor inicial (`material` en cp) |
@@ -44,59 +48,71 @@ Definits a `src/adapters/cpuEvaluatorAdapter.ts` (`version: "weights-v3-king-cou
 | **Dama** | `D` | 16 | `1600` |
 | **Rei** | `K` | — | `20000` |
 
-### Termes posicionals, tàctics i de mobilitat inicials
+### Termes posicionals, estructurals, de fase i tàctics inicials
 | Paràmetre | Valor inicial | Fórmula aplicada |
 | :--- | :---: | :--- |
 | **`threeBishopBonus`** | `100` cp | `+100` (o `-100`) si un bàndol conserva alfils als **3 colors d'hexcac** (`line % 3 ∈ {0, 1, 2}`). |
-| **`centerControlBonusPerRing`** | `10` cp | `max(0, 7 - dist(F14)) × 10` per peça (`0` cp a la vora fins a `+70` cp al centre `F14`). |
-| **`mobilityWeight`** | `2` cp | Multiplicat per la mobilitat efectiva del bàndol actiu (`legalMoves - uncoveredPinMoves`). |
-| **`kingMobilityWeight`** | `5` cp | Multiplicat pel diferencial de mobilitat segura del Rei (`whiteSafeKingMoves - blackSafeKingMoves`). |
-| **`ownCourtControlWeight`** | `4` cp | Multiplicat pel diferencial de **domini de la pròpia cort** (`whiteOwnCourt - blackOwnCourt`). |
-| **`softPinPenaltyWeight`** | `25` cp | Penalització per unitats de risc de **peces clavades relatives** (`blackSoftPinUnits - whiteSoftPinUnits`). |
+| **`centerControlBonusPerRing`** | `10` cp | `max(0, 7 - dist(F14)) × 10` per peça, escalat progressivament per la fase (`115%` Obertura → `100%` Mig Joc → `40%` Final). |
+| **`mobilityWeight`** | `2` cp | Diferencial simètric de mobilitat efectiva (`w - b`), descomptant moviments de peces clavades i ponderant peces majors/pegassos segons la fase d'obertura. |
+| **`kingMobilityWeight`** | `5` cp | Diferencial de mobilitat segura del Rei (`whiteSafeKingMoves - blackSafeKingMoves`). |
+| **`ownCourtControlWeight`** | `4` cp | Diferencial de domini de la pròpia cort (`line <= 8` vs `line >= 20`). |
+| **`softPinPenaltyWeight`** | `25` cp | Penalització per unitats de risc de peces clavades relatives (`blackSoftPinUnits - whiteSoftPinUnits`). |
+| **`troopStructureWeight`** | `15` cp | Estructura de tropes (`P + E`): cadenes de peons, muralles amb elefants, illes, peons aïllats/endarrerits i peons passats. |
+| **`openingDisciplineWeight`** | `20` cp | Penalització per mobilització prematura de peces majors (`R,V,D`) i pegassos (`G`) en obertura fora de suport segur des de la rereguarda. |
+| **`endgamePawnWeight`** | `10` cp | Bonificació de peons avançats i defensats al final, juntament amb penalització d'elefants que ja no protegeixen cap peó. |
+| **`threatPenaltyWeight`** | `3` (30%) | Penalització estàtica sobre peces amenaçades (`30%` del valor si indefensa, o `30%` de `val(peça) - val(atacant_mínim)` si defensada contra peça inferior). |
 
 ---
 
-## 3. Detall dels quatre components heurístics actualitzats
+## 3. Detall dels components heurístics
 
 ### 3.1 Mobilitat del Rei (`kingMobilityDiff`)
-- Per a cada bàndol (`w` i `b`), `computeSafeKingMobility` comprova les **12 direccions adjacents** del Rei (6 ortogonals + 6 diagonals).
-- Es retira temporalment el propi Rei per detectar rajos lliscants que travessarien la seva casella i es compten únicament els destins dins el tauler no ocupats per peça pròpia i **no atacats per l'oponent**.
-- S'avalua de manera simètrica (`whiteKingMobility - blackKingMobility`) perquè el benefici o perill de mobilitat del Rei quedi reflectit fins i tot després de cedir el torn.
+- Comprova les **12 direccions adjacents** del Rei (6 ortogonals + 6 diagonals), retirant temporalment el propi Rei per detectar rajos lliscants i comptant únicament destins segurs no atacats.
 
 ### 3.2 Domini de la pròpia cort (`ownCourtDiff`)
-- Es defineix la **pròpia cort** en coordenades CTL:
-  - **Cort Blanca**: tots els hexcacs vàlids amb `line <= 8` (`F0` fins a la línia avançada inicial blanca `8`, 45 hexcacs).
-  - **Cort Negra**: tots els hexcacs vàlids amb `line >= 20` (`F28` fins a la línia avançada inicial negra `20`, 45 hexcacs).
-- Per a cada hexcac `H` dins la pròpia cort:
-  - `+1` si està ocupat per una peça pròpia.
-  - `+1` si està controlat/defensat per atacs propis.
-  - `-2` si una peça rival ocupa l'hexcac dins la nostra cort.
-  - `-1` si l'oponent té més atacs sobre `H` que el defensor (`enemyAttacks > friendlyAttacks`).
-- En mode CUDA ràpid sense càlcul de mobilitat (`flags == 0`), el kernel GPU aplica directament una aproximació d'ocupació de cort mitjançant `d_hex_line[h]`.
+- **Cort Blanca**: `line <= 8` (`45` hexcacs); **Cort Negra**: `line >= 20` (`45` hexcacs).
+- Suma `+1` per peça pròpia, `+1` per control propi, `-2` per peça rival infiltrada i `-1` quan l'atac rival supera el defensor.
 
-### 3.3 Penalització de mobilitat per peça "clavada" relativa (`detectSoftPinsForSide`)
-A banda de les clavades absolutes al Rei (ja prohibides per `RuleEngine`), `extractPositionHeuristicFeatures` detecta peces `X` clavades relativament al llarg dels **12 rajos lliscants** (6 ortogonals contra `R, V, D`; 6 diagonals contra `J, G, D`) entre un atacant rival `A` i una peça aliada `Y` situada darrere d'`X`:
-- Es considera que `X` està **clavada** quan moure `X` fora de la línia `[A .. Y]` exposa `Y` a una captura perjudicial perquè es compleix almenys una de les dues condicions:
-  1. `value(Y) > value(X)` i `Y` **no està defensada** per cap altra peça aliada (excloent `X`).
-  2. `Y` pot ser capturada per una peça rival de **valor inferior** (`value(A) < value(Y)`).
-- **Impacte doble a l'avaluació**:
-  1. **Mobilitat efectiva**: tots els moviments legals d'`X` que abandonen el raig `[A .. Y]` (sense capturar `A`) **es descompten** de `activeEffectiveMobility`, evitant que una peça clavada sumi mobilitat fictícia.
-  2. **Penalització tàctica**: cada clavada suma unitats de risc (`clamp(round(netRiskCp / 300), 1, 6)`) ponderades per `softPinPenaltyWeight` (`25` cp/unitat).
+### 3.3 Peces clavades relatives (`detectSoftPinsForSide`)
+- Detecta peces `X` interposades en els 12 rajos lliscants entre un atacant rival `A` i una peça aliada `Y` quan moure `X` exposa `Y` indefensa (`val(Y) > val(X)`) o atacable per una peça inferior (`val(A) < val(Y)`), descomptant els moviments descoberts de la mobilitat efectiva i sumant unitats de risc.
 
-### 3.4 Resolució de captures de peces defensades mitjançant Quiescence Search
-Les captures d'una peça defensada (`isDefendedCaptureMove`, quan l'hexcac capturat o l'hexcac de destí està defensat per l'oponent) **no s'avaluen mai directament** amb la puntuació estàtica immediata (`src/application/quiescenceSearch.ts`):
-- Per a jugades tranquil·les o captures d'una peça indefensa, s'avalua directament la posició resultant en un únic lot.
-- Per a **captures de peces defensades**, `evaluateMoveSetsWithQuiescence` construeix un arbre tàctic de recaptures i promocions (ordenat per MVV-LVA i prioritzant les recaptures sobre l'hexcac de destí, fins a profunditat `maxQDepth = 6` semimoviments).
-- Tots els nodes fulla i *stand-pat* del conjunt de jugades es recullen i s'avaluen en **una sola crida `IBatchEvaluator.evaluateBatch(...)`** (compatible tant amb `CpuReferenceEvaluator` com amb `CudaEvaluatorAdapter` sobre GPU).
-- Finalment es resol l'arbre minimax amb *stand-pat* (`max(standPat, ...)` per a Blanques / `min(standPat, ...)` per a Negres), obtenint el veritable saldo material i posicional de la seqüència de captures (`resolvedViaQuiescence = true`, marcat amb `(q)` / `(q-search)` a la interfície).
+### 3.4 Resolució d'escacs, captures i amenaces mitjançant Quiescence Search
+Les jugades amb **escac (amenaça al Rei)**, les captures d'una peça defensada (`isDefendedCaptureMove`), i les jugades que deixen la peça moguda en un hexcac atacat **indefensa** o atacada per una **peça rival de valor inferior** (`getLowestAttackerValue < val(peça)`) entren sempre a la **Quiescence Search** (`src/application/quiescenceSearch.ts`):
+- **Prohibició de *stand-pat* en escac i extensió d'escac**: quan el jugador al torn està en escac, no es permet el *stand-pat*; s'expandeixen les evasius legals amb `+1` ply d'extensió (`maxQDepth + 1`) i detecció immediata d'escac i mat (`±20000` cp).
+- **Pressupost propi per jugada**: `maxNodesPerMove = 24`, `maxQDepth = 4`, avaluant totes les fulles en un únic lot `IBatchEvaluator.evaluateBatch(...)`.
+
+### 3.5 Estructura de tropes: Peons i Elefants (`troopStructureDiff`)
+A C'escacs, l'estructura de peons inclou també els **Elefants (`E`)**:
+- **Cadenes i muralles amb elefants**: es bonifiquen les cadenes diagonals de peons (`30°`) i encara més les muralles de peons protegides o flanquejades per elefants que bloquegen columnes, línies obliqües i diagonals.
+- **Illes de peons i elefants (sense penalitzar peons doblats)**: dues tropes pertanyen a la mateixa illa mentre no estiguin separades per **més d'una columna oberta** (`|q₂ - q₁| <= 2`), ja que els peons poden canviar de columna oblicament.
+- **Exempció inicial i peons de flanc**: els peons situats a la configuració inicial **no computen** per al recompte d'illes sempre que estiguin defensats; així, a la posició inicial només compten els dos peons de flanc aïllats i indefensos (`A5`/`L5` i `A23`/`L23`), que reben la penalització corresponent.
+- **Peons endarrerits (*backward pawns*)**: un peó sense defensa de tropa amb totes les tropes veïnes estrictament avançades a **més de 3 passos** (`hexDistance > 3`) es compta com una illa separada i es penalitza.
+- **Més de 3 illes vs consolidació**: si hi ha `> 3` illes, es penalitza cada peó de les illes menors; si n'hi ha `<= 3` amb cadenes o muralles actives, es bonifica cada illa per sota de 3 tot penalitzant els peons indefensos dins l'estructura.
+- **Peons passats**: es bonifiquen els peons sense peons rivals al davant ni a la seva columna ni a les dues adjacents (`|dq| <= 1`).
+
+### 3.6 Fases progressives de la partida (`computeGamePhases`)
+La transició entre fases és **contínua i suau** (`opening + middlegame + endgame = 1`):
+1. **Obertura (~primeres 15 jugades)**: corba cosinus suau que decau progressivament amb `moveNumber` i amb els intercanvis primerencs.
+   - Protagonistes: **peons, elefants** i suport de **peces menors (`N, J`)** cap al centre.
+   - **Disciplina de majors i pegassos (`openingDisciplineDiff`)**: les peces majors (`R, V, D`) i mitjanes (`G`) reben penalització si es mobilitzen fora de la rereguarda (`line > 7` / `> 8` per a Blanques); la seva mobilitat només es compta en obertura quan participen des d'una posició segura de rereguarda donant suport a les peces menors.
+2. **Mig joc (`middlegame`)**: maximitza la mobilitat activa de les peces majors i mitjanes, l'avantatge material i la solidesa estructural.
+3. **Final (`endgame`)**: creix progressivament quan algun dels jugadors queda amb **≤ 1 peça major** (amb suport menor/mitjà) o amb **2 peces majors sense suport d'altres peces**:
+   - Els **peons avançats i ben defensats** (i especialment els peons passats) reben un fort multiplicador (`endgamePawnDiff`).
+   - Els **elefants perden utilitat** (`-90 cp × endgame`) llevat que encara protegeixin almenys un peó aliat.
+   - **Coneixement de finals de Dave McCooey (`src/core/endgameKnowledge.ts`)**: `endgamePawnDiff` i *Quiescence Search* incorporen les proves de finals de 169 hexcacs (`cescacs.orgfree.com/ca/the-corner.html`): taules teòriques per material insuficient (`K`, `K+N`, `K+J`, `K+E`), amortiment de finals no forçables (`K+2N vs K` en 169 hexcacs, `K+G vs K`, `K+N+J` `0.5%`, `K+2J` `0.17%`), risc de taules en `K+D vs K+R` (`41.5%`), superioritat de `V` vs `R` i de `D` vs `G`, mat forçat amb `K+G+N`/`K+G+J`/`K+Major` (empenyent el Rei rival al marge) i coronació de `K+P vs K` sense necessitat d'oposició quan el Rei defensa el peó.
+
+### 3.7 Peces amenaçades (`threatPenaltyDiff`)
+Avaluació estàtica complementària a la *Quiescence Search* per a tota peça `X` (excepte el Rei) atacada per l'oponent:
+- **Indefensa**: penalització proporcional al valor de `X` (`30%` de `val(X)`).
+- **Defensada contra peça de menor valor**: si l'atacant de menor valor que amenaça `X` té valor inferior a `X`, penalització proporcional a `val(X) - val(atacant_mínim)` (`30%` de la diferència).
 
 ---
 
 ## 4. Pipeline d'aprenentatge automàtic (Self-Play)
 
-L'entrenament de nous pesos s'executa en un **driver headless** (Capa 4) sobre CPU Dual Xeon + GPU NVIDIA (incloent-hi GTX 1060 6GB), emmagatzemant les posicions a la memòria RAM i delegant l'avaluació massiva en lots (`256–4.096` posicions) via `CESC` SoA v2:
+L'entrenament de nous pesos s'executa en un **driver headless** (Capa 4) sobre CPU Dual Xeon + GPU NVIDIA (incloent-hi GTX 1060 6GB), delegant l'avaluació massiva en lots via `CESC` SoA v3:
 
-1. **Etapa A — Texel Tuning**: genera partides *self-play* i optimitza el vector `EvaluatorWeights` (material, tres alfils, centre, mobilitat, mobilitat del rei, cort pròpia i penalització de clavades) mitjançant **Adam / L-BFGS** minimitzant l'error sigmoïdal respecte al resultat oficial (`3-0`, `0-3`, `1-1`, `2-1`, `1-2`).
-2. **Etapa B — TD-Leaf($\lambda$)**: ajusta els pesos comparant l'avaluació estàtica amb les cerques Alfa-Beta/Quiescence profundes.
+1. **Etapa A — Texel Tuning**: genera partides *self-play* i optimitza tot el vector `EvaluatorWeights` (`weights-v4`) mitjançant **Adam / L-BFGS** minimitzant l'error sigmoïdal respecte al resultat oficial (`3-0`, `0-3`, `1-1`, `2-1`, `1-2`).
+2. **Etapa B — TD-Leaf($\lambda$)**: ajusta els pesos comparant l'avaluació estàtica amb cerques Alfa-Beta/Quiescence profundes.
 3. **Etapa C — NNUE / Xarxa valor-política (Opcional)**: entrena xarxes d'entrades esparses `(piece_type, color, ctl_hex_id[0..168])` en GPU.
 4. **Porta de promoció (SPRT Arena)**: els nous pesos només substitueixen la versió vigent si superen un test estadístic **SPRT** (*Sequential Probability Ratio Test*).

@@ -114,12 +114,12 @@ This makes it trivial to run a Web UI, a native desktop UI, a terminal text UI, 
 
 Heuristics are treated as **externalized, versioned data** (`EvaluatorWeights`) injected into an evaluation strategy—never hardcoded inside `RuleEngine` or `.cu` kernels (see `docs/heuristics-and-learning.md`):
 
-1. **Feature Semantics (`core/heuristicFeatures.ts`)**: Piece IDs (`P,E,J,N,G,R,V,D,K`), axial/CTL center distance (`F14`), hex-ring tables, 3-color bishop masks (`line % 3`), effective mobility with relative soft-pin penalties, King mobility, and own court domination (`line <= 8` vs `line >= 20`).
-2. **Weights Contract & Initial Baseline (`application/ports.ts`, `adapters/cpuEvaluatorAdapter.ts`)**: `EvaluatorWeights` (`DEFAULT_HEURISTIC_WEIGHTS`, version `weights-v3-king-court-pin-qsearch`) starts from official C'escacs piece values in centipawns (`K:20000, D:1600, V:1500, R:1000, G:800, N:400, J:300, E:200, P:100`), `threeBishopBonus: 100`, `centerControlBonusPerRing: 10`, `mobilityWeight: 2`, `kingMobilityWeight: 5`, `ownCourtControlWeight: 4`, and `softPinPenaltyWeight: 25`.
+1. **Feature Semantics (`core/heuristicFeatures.ts`)**: Piece IDs (`P,E,J,N,G,R,V,D,K`), phase-scaled F14 center distance, 3-color bishop masks (`line % 3`), smooth 3-phase weights (`opening`, `middlegame`, `endgame`), troop structure (pawn chains, elephant walls, islands `>1` open column, initial defended pawn exemption, backward `>3` steps, passed pawns), opening major/medium discipline vs rear support, endgame advanced/defended pawns & unused elephant obsolescence, static threatened piece penalties, King mobility, own court domination, and relative soft pins.
+2. **Weights Contract & Initial Baseline (`application/ports.ts`, `adapters/cpuEvaluatorAdapter.ts`)**: `EvaluatorWeights` (`DEFAULT_HEURISTIC_WEIGHTS`, version `weights-v4-troop-phase-threat-qsearch`) starts from official C'escacs piece values in centipawns (`K:20000, D:1600, V:1500, R:1000, G:800, N:400, J:300, E:200, P:100`), `threeBishopBonus: 100`, `centerControlBonusPerRing: 10`, `mobilityWeight: 2`, `kingMobilityWeight: 5`, `ownCourtControlWeight: 4`, `softPinPenaltyWeight: 25`, `troopStructureWeight: 15`, `openingDisciplineWeight: 20`, `endgamePawnWeight: 10`, and `threatPenaltyWeight: 3`.
 3. **Evaluators & Quiescence (`adapters/` + `application/quiescenceSearch.ts` + `cuda/`)**:
    - **CPU Reference Evaluator (`CpuReferenceEvaluator`)**: Validates parity and runs unit tests without a GPU.
-   - **CUDA Kernel Evaluator (`CudaEvaluatorAdapter` + `cescacs_eval.cu`)**: Transfers `EvaluatorWeightsWire` (64B) dynamically in every `CESC` SoA v2 batch into `__constant__` GPU memory so new learned weights take effect without recompiling `.cu` code.
-   - **Batched Quiescence Search (`evaluateMoveSetsWithQuiescence`)**: Captures of defended pieces are resolved via capture/promotion Quiescence Search (`evaluateBatch` over all terminal/stand-pat leaves) rather than immediate static capture evaluation.
+   - **CUDA Kernel Evaluator (`CudaEvaluatorAdapter` + `cescacs_eval.cu`)**: Transfers `EvaluatorWeightsWire` (80B) dynamically in every `CESC` SoA v3 batch into `__constant__` GPU memory so new learned weights take effect without recompiling `.cu` code.
+   - **Batched Quiescence Search (`evaluateMoveSetsWithQuiescence`)**: Checks (delivered or faced), captures of defended pieces, and moves landing undefended or attacked by a lower-valued piece are resolved via a per-move budgeted (`maxNodesPerMove = 24`, `maxQDepth = 4`, `+1` check extension) Quiescence Search tree (`evaluateBatch` over all stand-pat/horizon leaves). When in check, stand-pat is forbidden and all legal evasions are expanded.
 
 ### Learning Pipeline (Headless Layer 4 Driver)
 
@@ -167,7 +167,7 @@ cescacs/
 │   ├── Makefile               # nvcc build script
 │   └── CMakeLists.txt         # CMake CUDA build configuration
 └── src/
-    ├── core/                  # Layer 1: Pure domain (HexCoords/CTL, GameState, RuleEngine, positionAnalysis, PDTL/CTL-AN, gameArchive)
+    ├── core/                  # Layer 1: Pure domain (HexCoords/CTL, GameState, RuleEngine, positionAnalysis, endgameKnowledge, PDTL/CTL-AN, gameArchive)
     ├── application/           # Layer 2: Use cases & ports (GameCoordinator, explorationService, IGamePresenter, INetworkTransport, IBatchEvaluator)
     ├── adapters/              # Layer 3: Controllers, BoardPresenter, NetworkAdapters, CudaSoaCodec, CudaEvaluatorAdapter
     └── infrastructure/        # Layer 4: HexBoardUI, ExplorationBoardModal, PositionEditorBar, EvaluatorPanel, NetworkPanel

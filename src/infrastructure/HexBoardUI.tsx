@@ -22,11 +22,12 @@ interface HexBoardUIProps {
   viewModel: BoardViewModel;
   boardController: BoardController;
   textController: TextCommandController;
+  openingBookSlot: React.ReactNode;
   evaluatorPanelSlot: React.ReactNode;
   networkPanelSlot: React.ReactNode;
 }
 
-type WorkspaceTab = 'play' | 'position' | 'archive' | 'analysis';
+type WorkspaceTab = 'play' | 'position' | 'archive' | 'book' | 'analysis';
 
 const PIECE_NAMES: Record<PieceType, string> = {
   P: 'Pawn',
@@ -72,6 +73,7 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
   viewModel,
   boardController,
   textController,
+  openingBookSlot,
   evaluatorPanelSlot,
   networkPanelSlot,
 }) => {
@@ -507,12 +509,13 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
       <div className="lg:col-span-5 space-y-5">
         <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
           {/* Segmented Control */}
-          <div className="grid grid-cols-4 gap-1 p-1 bg-slate-100 rounded-lg">
+          <div className="grid grid-cols-5 gap-1 p-1 bg-slate-100 rounded-lg">
             {(
               [
-                ['play', 'Play & Email'],
+                ['play', 'Play'],
                 ['position', 'Position'],
-                ['archive', 'Game File'],
+                ['archive', 'Game'],
+                ['book', 'Openings'],
                 ['analysis', 'Analysis'],
               ] as const
             ).map(([id, label]) => (
@@ -520,7 +523,7 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
                 key={id}
                 type="button"
                 onClick={() => setWorkspaceTab(id)}
-                className={`px-2 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap truncate ${
+                className={`px-1.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap truncate ${
                   workspaceTab === id
                     ? 'bg-white text-slate-900 shadow-sm'
                     : 'text-slate-600 hover:text-slate-900'
@@ -887,7 +890,10 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
             </div>
           )}
 
-          {/* Tab 4: Move Evaluation Output (CPU / NVIDIA CUDA SoA) */}
+          {/* Tab 4: Zobrist Opening Book Builder & Explorer */}
+          {workspaceTab === 'book' && openingBookSlot}
+
+          {/* Tab 5: Move Evaluation Output (CPU / NVIDIA CUDA SoA) */}
           {workspaceTab === 'analysis' && evaluatorPanelSlot}
         </div>
 

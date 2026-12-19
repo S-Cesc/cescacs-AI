@@ -1,25 +1,95 @@
 import { GameState, Move, opponentOf } from '../core/gameState';
-import { PIECE_BASE_CP } from '../core/heuristicFeatures';
+import { PIECE_BASE_CP, getLowestAttackerValue } from '../core/heuristicFeatures';
 import { HexCoord, hexEqual } from '../core/hexCoords';
 import { formatCtlAnMove } from '../core/notation';
 import {
   applyMoveUnchecked,
+  findKingHex,
   generateAllLegalMoves,
   isHexAttackedBy,
   isKingInCheck,
 } from '../core/ruleEngine';
+import { assessMcCooeyEndgame } from '../core/endgameKnowledge';
 import { CandidateMoveScore, IBatchEvaluator } from './ports';
 
 interface QNode {
   readonly turn: 'w' | 'b';
   readonly terminalScore?: number; // Defined for immediate checkmate/stalemate
-  readonly standPatLeafIdx?: number;
+  readonly standPatLeafIdx?: number; // Omitted when inCheck and evasions are expanded (no stand-pat in check)
   readonly children: readonly QNode[];
+}
+
+interface TacticalEntry {
+  readonly move: Move;
+  readonly precomputedNext?: GameState;
+  readonly givesCheck: boolean;
 }
 
 export interface QuiescenceMoveEvaluationRequest {
   readonly rootState: GameState;
   readonly moves: readonly Move[];
+}
+
+function isOnOrthogonalRay(a: HexCoord, b: HexCoord): boolean {
+  const dq = b.q - a.q;
+  const dl = b.line - a.line;
+  return (dq === 0 && dl !== 0) || (dq !== 0 && Math.abs(dq) === Math.abs(dl));
+}
+
+function isOnDiagonalRay(a: HexCoord, b: HexCoord): boolean {
+  const dq = b.q - a.q;
+  const dl = b.line - a.line;
+  return (dl === 0 && dq !== 0) || (dq !== 0 && Math.abs(dl) === 3 * Math.abs(dq));
+}
+
+function isKnightJump(a: HexCoord, b: HexCoord): boolean {
+  const adq = Math.abs(b.q - a.q);
+  const adl = Math.abs(b.line - a.line);
+  return (adq === 1 && adl === 5) || (adq === 2 && adl === 4) || (adq === 3 && adl === 1);
+}
+
+function couldMoveGiveCheck(move: Move, enemyKing: HexCoord): boolean {
+  const movedType = move.promotion ?? move.piece.type;
+  const dq = enemyKing.q - move.to.q;
+  const dl = enemyKing.line - move.to.line;
+  const dir = move.piece.color === 'w' ? 1 : -1;
+
+  let directPossible = false;
+  switch (movedType) {
+    case 'P':
+      directPossible = dl === 3 * dir && Math.abs(dq) === 1;
+      break;
+    case 'E':
+      directPossible =
+        (dq === 0 && (dl === 2 * dir || dl === 4 * dir)) ||
+        (Math.abs(dq) === 1 && Math.abs(dl) === 3);
+      break;
+    case 'J':
+      directPossible = isOnDiagonalRay(move.to, enemyKing);
+      break;
+    case 'N':
+      directPossible = isKnightJump(move.to, enemyKing);
+      break;
+    case 'G':
+      directPossible = isOnDiagonalRay(move.to, enemyKing) || isKnightJump(move.to, enemyKing);
+      break;
+    case 'R':
+      directPossible = isOnOrthogonalRay(move.to, enemyKing);
+      break;
+    case 'V':
+      directPossible = isOnOrthogonalRay(move.to, enemyKing) || isKnightJump(move.to, enemyKing);
+      break;
+    case 'D':
+      directPossible = isOnOrthogonalRay(move.to, enemyKing) || isOnDiagonalRay(move.to, enemyKing);
+      break;
+    case 'K':
+      directPossible = false;
+      break;
+  }
+
+  if (directPossible) return true;
+  // Potential discovered check along one of the 12 rays from enemyKing
+  return isOnOrthogonalRay(move.from, enemyKing) || isOnDiagonalRay(move.from, enemyKing);
 }
 
 export function isDefendedCaptureMove(state: GameState, move: Move): boolean {
@@ -31,27 +101,125 @@ export function isDefendedCaptureMove(state: GameState, move: Move): boolean {
   return isHexAttackedBy(state, move.to, defenderColor);
 }
 
-function orderTacticalCaptures(
+/**
+ * Triggers Quiescence Search whenever:
+ * 1) The root side is currently in check (all evasions resolve follow-up checks/captures), OR
+ * 2) The move delivers check (threat to the enemy King) — resolving checkmates & evasions, OR
+ * 3) A capture hits a defended/attacked hex, OR
+ * 4) A quiet move walks onto an opponent-attacked hex where the moved piece is undefended.
+ */
+export function needsQuiescenceResolution(
+  rootState: GameState,
+  move: Move,
+  nextState: GameState,
+  rootInCheck = isKingInCheck(rootState, rootState.turn)
+): boolean {
+  if (move.captured?.type === 'K') return false;
+  if (rootInCheck) return true;
+  if (isKingInCheck(nextState, nextState.turn)) return true;
+  if (isDefendedCaptureMove(rootState, move)) return true;
+  const opp = opponentOf(move.piece.color);
+  if (!isHexAttackedBy(nextState, move.to, opp)) return false;
+  if (move.captured) return true;
+  if (!isHexAttackedBy(nextState, move.to, move.piece.color)) return true;
+  // Even if defended, trigger Q-search if lowest attacker is strictly lower value than moved piece
+  return getLowestAttackerValue(nextState, move.to, opp) < PIECE_BASE_CP[move.piece.type];
+}
+
+function scoreTacticalEntry(entry: TacticalEntry, focusHex: HexCoord): number {
+  const m = entry.move;
+  const focusBonus = hexEqual(m.to, focusHex) ? 5000 : 0;
+  const capScore = m.captured ? PIECE_BASE_CP[m.captured.type] : 0;
+  const promoScore = m.promotion ? PIECE_BASE_CP[m.promotion] : 0;
+  const checkBonus = entry.givesCheck ? 250 : 0;
+  const moverCost = PIECE_BASE_CP[m.piece.type] * 0.1;
+  return focusBonus + capScore + promoScore + checkBonus - moverCost;
+}
+
+function orderInCheckEvasions(
+  state: GameState,
+  legal: readonly Move[],
+  focusHex: HexCoord,
+  maxEvasions: number
+): TacticalEntry[] {
+  const opp = opponentOf(state.turn);
+  const enemyKing = findKingHex(state, opp);
+
+  const scored = legal.map((m) => {
+    const next = applyMoveUnchecked(state, m);
+    const givesCheck =
+      enemyKing && couldMoveGiveCheck(m, enemyKing) ? isKingInCheck(next, opp) : false;
+
+    const focusBonus = hexEqual(m.to, focusHex) ? 5000 : 0;
+    const capScore = m.captured ? PIECE_BASE_CP[m.captured.type] : 0;
+    const moverCost = m.piece.type === 'K' ? 0 : PIECE_BASE_CP[m.piece.type];
+    const isAttackedAfter = isHexAttackedBy(next, m.to, opp);
+    const isDefendedAfter =
+      m.piece.type === 'K' ? true : isHexAttackedBy(next, m.to, state.turn);
+
+    // Penalize hanging a non-King piece onto an attacked hex; reward safe King escapes & safe blocks
+    const safetyBonus = isAttackedAfter
+      ? isDefendedAfter
+        ? -moverCost * 0.25
+        : -moverCost
+      : m.piece.type === 'K'
+        ? 300
+        : 200;
+    const promoScore = m.promotion ? PIECE_BASE_CP[m.promotion] : 0;
+    const checkBonus = givesCheck ? 250 : 0;
+
+    return {
+      entry: { move: m, precomputedNext: next, givesCheck } as TacticalEntry,
+      sortScore: focusBonus + capScore + promoScore + checkBonus + safetyBonus,
+    };
+  });
+
+  scored.sort((a, b) => b.sortScore - a.sortScore);
+  return scored.slice(0, maxEvasions).map((s) => s.entry);
+}
+
+function orderTacticalMoves(
+  state: GameState,
   moves: readonly Move[],
   focusHex: HexCoord,
+  depth: number,
   maxBranch: number
-): Move[] {
-  const tactical = moves.filter((m) => m.captured !== undefined || m.promotion !== undefined);
-  tactical.sort((a, b) => {
-    const aFocus = hexEqual(a.to, focusHex) ? 1 : 0;
-    const bFocus = hexEqual(b.to, focusHex) ? 1 : 0;
-    if (aFocus !== bFocus) return bFocus - aFocus;
+): TacticalEntry[] {
+  const opp = opponentOf(state.turn);
+  const enemyKing = depth <= 1 ? findKingHex(state, opp) : null;
+  const tactical: TacticalEntry[] = [];
 
-    const aGain =
-      (a.captured ? PIECE_BASE_CP[a.captured.type] : 0) +
-      (a.promotion ? PIECE_BASE_CP[a.promotion] : 0) -
-      PIECE_BASE_CP[a.piece.type] * 0.1;
-    const bGain =
-      (b.captured ? PIECE_BASE_CP[b.captured.type] : 0) +
-      (b.promotion ? PIECE_BASE_CP[b.promotion] : 0) -
-      PIECE_BASE_CP[b.piece.type] * 0.1;
-    return bGain - aGain;
-  });
+  for (const m of moves) {
+    const isCapture = Boolean(m.captured);
+    const isPromo = m.promotion !== undefined;
+    let isGoodTactical = isPromo;
+
+    if (isCapture) {
+      if (hexEqual(m.to, focusHex) || depth === 0) {
+        isGoodTactical = true;
+      } else {
+        const capVal = PIECE_BASE_CP[m.captured!.type];
+        const moverVal = PIECE_BASE_CP[m.piece.type];
+        isGoodTactical = capVal >= moverVal || !isHexAttackedBy(state, m.to, opp);
+      }
+    }
+
+    let precomputedNext: GameState | undefined;
+    let givesCheck = false;
+    if (enemyKing && couldMoveGiveCheck(m, enemyKing)) {
+      precomputedNext = applyMoveUnchecked(state, m);
+      givesCheck = isKingInCheck(precomputedNext, opp);
+      if (givesCheck) {
+        isGoodTactical = true;
+      }
+    }
+
+    if (isGoodTactical) {
+      tactical.push({ move: m, precomputedNext, givesCheck });
+    }
+  }
+
+  tactical.sort((a, b) => scoreTacticalEntry(b, focusHex) - scoreTacticalEntry(a, focusHex));
   return tactical.slice(0, maxBranch);
 }
 
@@ -62,45 +230,87 @@ function buildQuiescenceTree(
   maxDepth: number,
   maxBranch: number,
   leafStates: GameState[],
-  maxTotalLeaves: number
+  moveNodeBudget: { remaining: number }
 ): QNode {
+  if (assessMcCooeyEndgame(state).isStrictInsufficientMaterial) {
+    return { turn: state.turn, terminalScore: 0, children: [] };
+  }
+
   const legal = generateAllLegalMoves(state);
+  const inCheck = isKingInCheck(state, state.turn);
+
   if (legal.length === 0) {
-    const inCheck = isKingInCheck(state, state.turn);
-    // Checkmate = +/-20000 - depth; Stalemate = 0 (or +/-100 in C'escacs 2-1 scoring)
     const terminalScore = inCheck
       ? (state.turn === 'w' ? -20000 + depth * 10 : 20000 - depth * 10)
       : state.turn === 'w'
-        ? -100
-        : 100;
+        ? -500 + depth * 5
+        : 500 - depth * 5;
     return { turn: state.turn, terminalScore, children: [] };
+  }
+
+  // Allow +1 check extension when inCheck so forced check evasions resolve cleanly
+  const effectiveMaxDepth = inCheck ? maxDepth + 1 : maxDepth;
+  const budgetExhausted = depth > 0 && moveNodeBudget.remaining <= 0;
+
+  if (depth >= effectiveMaxDepth || budgetExhausted) {
+    const standPatLeafIdx = leafStates.length;
+    leafStates.push(state);
+    return { turn: state.turn, standPatLeafIdx, children: [] };
+  }
+
+  // Critical chess rule: when in check, stand-pat is illegal; expand legal evasions instead.
+  if (inCheck) {
+    const maxEvasions = depth === 0 ? Math.max(maxBranch + 4, 8) : Math.max(maxBranch + 2, 6);
+    const evasions = orderInCheckEvasions(state, legal, focusHex, maxEvasions);
+    const children: QNode[] = [];
+    for (const entry of evasions) {
+      if (depth > 0 && moveNodeBudget.remaining <= 0) break;
+      moveNodeBudget.remaining--;
+      const next = entry.precomputedNext ?? applyMoveUnchecked(state, entry.move);
+      children.push(
+        buildQuiescenceTree(
+          next,
+          entry.move.to,
+          depth + 1,
+          maxDepth,
+          Math.max(2, maxBranch - 1),
+          leafStates,
+          moveNodeBudget
+        )
+      );
+    }
+
+    if (children.length === 0) {
+      const standPatLeafIdx = leafStates.length;
+      leafStates.push(state);
+      return { turn: state.turn, standPatLeafIdx, children: [] };
+    }
+
+    return { turn: state.turn, children };
   }
 
   const standPatLeafIdx = leafStates.length;
   leafStates.push(state);
 
-  if (depth >= maxDepth || leafStates.length >= maxTotalLeaves) {
-    return { turn: state.turn, standPatLeafIdx, children: [] };
-  }
-
-  const tacticalMoves = orderTacticalCaptures(legal, focusHex, maxBranch);
-  if (tacticalMoves.length === 0) {
+  const tacticalEntries = orderTacticalMoves(state, legal, focusHex, depth, maxBranch);
+  if (tacticalEntries.length === 0) {
     return { turn: state.turn, standPatLeafIdx, children: [] };
   }
 
   const children: QNode[] = [];
-  for (const capMove of tacticalMoves) {
-    if (leafStates.length >= maxTotalLeaves) break;
-    const next = applyMoveUnchecked(state, capMove);
+  for (const entry of tacticalEntries) {
+    if (depth > 0 && moveNodeBudget.remaining <= 0) break;
+    moveNodeBudget.remaining--;
+    const next = entry.precomputedNext ?? applyMoveUnchecked(state, entry.move);
     children.push(
       buildQuiescenceTree(
         next,
-        capMove.to,
+        entry.move.to,
         depth + 1,
         maxDepth,
-        Math.max(3, maxBranch - 1),
+        Math.max(2, maxBranch - 1),
         leafStates,
-        maxTotalLeaves
+        moveNodeBudget
       )
     );
   }
@@ -113,22 +323,22 @@ function resolveQuiescenceNode(node: QNode, leafScores: readonly number[]): numb
     return node.terminalScore;
   }
 
-  const standPat =
-    node.standPatLeafIdx !== undefined ? leafScores[node.standPatLeafIdx] : 0;
+  const hasStandPat = node.standPatLeafIdx !== undefined;
+  const standPat = hasStandPat ? leafScores[node.standPatLeafIdx!] : 0;
 
   if (node.children.length === 0) {
     return standPat;
   }
 
   if (node.turn === 'w') {
-    let best = standPat;
+    let best = hasStandPat ? standPat : -Infinity;
     for (const child of node.children) {
       const val = resolveQuiescenceNode(child, leafScores);
       if (val > best) best = val;
     }
     return best;
   } else {
-    let best = standPat;
+    let best = hasStandPat ? standPat : Infinity;
     for (const child of node.children) {
       const val = resolveQuiescenceNode(child, leafScores);
       if (val < best) best = val;
@@ -139,18 +349,18 @@ function resolveQuiescenceNode(node: QNode, leafScores: readonly number[]): numb
 
 /**
  * Evaluates multiple move sets simultaneously in ONE batched IBatchEvaluator call:
- * - Quiet moves and captures of undefended pieces use direct static evaluation of the resulting position.
- * - Captures of defended pieces (or moves landing on defended squares) are resolved via a capture
- *   Quiescence Search tree so sacrificial/losing exchanges cannot appear artificially positive.
+ * - Quiet moves onto safe hexes and undefended non-checking captures use direct static evaluation.
+ * - Checks (both delivered and faced), captures of defended pieces, and undefended hanging moves
+ *   are resolved via a per-move budgeted Quiescence Search tree where stand-pat is forbidden in check.
  */
 export async function evaluateMoveSetsWithQuiescence(
   requests: readonly QuiescenceMoveEvaluationRequest[],
   evaluator: IBatchEvaluator,
-  options?: { maxQDepth?: number; maxBranch?: number; maxLeavesPerRequest?: number }
+  options?: { maxQDepth?: number; maxBranch?: number; maxNodesPerMove?: number }
 ): Promise<CandidateMoveScore[][]> {
-  const maxQDepth = options?.maxQDepth ?? 6;
-  const maxBranch = options?.maxBranch ?? 6;
-  const maxLeavesPerRequest = options?.maxLeavesPerRequest ?? 1200;
+  const maxQDepth = options?.maxQDepth ?? 4;
+  const maxBranch = options?.maxBranch ?? 4;
+  const maxNodesPerMove = options?.maxNodesPerMove ?? 24;
 
   const leafStates: GameState[] = [];
 
@@ -159,10 +369,10 @@ export async function evaluateMoveSetsWithQuiescence(
     | { kind: 'qsearch'; move: Move; tree: QNode };
 
   const requestPlans: MoveEntry[][] = requests.map(({ rootState, moves }) => {
-    const startLeaves = leafStates.length;
+    const rootInCheck = isKingInCheck(rootState, rootState.turn);
     return moves.map((move) => {
       const nextState = applyMoveUnchecked(rootState, move);
-      if (!isDefendedCaptureMove(rootState, move)) {
+      if (!needsQuiescenceResolution(rootState, move, nextState, rootInCheck)) {
         const leafIdx = leafStates.length;
         leafStates.push(nextState);
         return { kind: 'direct', move, leafIdx };
@@ -175,7 +385,7 @@ export async function evaluateMoveSetsWithQuiescence(
         maxQDepth,
         maxBranch,
         leafStates,
-        startLeaves + maxLeavesPerRequest
+        { remaining: maxNodesPerMove }
       );
       return { kind: 'qsearch', move, tree };
     });

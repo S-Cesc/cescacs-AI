@@ -114,10 +114,43 @@ export interface EvaluatorWeights {
   readonly kingMobilityWeight: number;
   readonly ownCourtControlWeight: number;
   readonly softPinPenaltyWeight: number;
+  readonly troopStructureWeight: number;
+  readonly openingDisciplineWeight: number;
+  readonly endgamePawnWeight: number;
+  readonly threatPenaltyWeight: number;
 }
 
 export interface IBatchEvaluator {
   readonly backendName: string;
   readonly weightsVersion: string;
   evaluateBatch(states: readonly GameState[]): Promise<readonly number[]>;
+}
+
+export interface OpeningBookMoveCandidate {
+  readonly moveNotation: string;
+  readonly weight: number;
+  readonly openingName?: string;
+  readonly comment?: string;
+}
+
+export interface OpeningBookEntry {
+  readonly zobristHex: string;
+  readonly canonicalPdtl4: string;
+  readonly moves: readonly OpeningBookMoveCandidate[];
+}
+
+export interface OpeningBookArchiveV1 {
+  readonly format: 'cescacs-opening-book-v1';
+  readonly hashSpec: 'zobrist-64bit-pdtl4-169x18';
+  readonly updatedAtIso: string;
+  readonly entries: readonly OpeningBookEntry[];
+}
+
+export interface IOpeningBookPort {
+  lookup(state: GameState): readonly OpeningBookMoveCandidate[];
+  selectMove(
+    state: GameState,
+    policy?: 'tournament' | 'selfplay',
+    temperature?: number
+  ): OpeningBookMoveCandidate | null;
 }

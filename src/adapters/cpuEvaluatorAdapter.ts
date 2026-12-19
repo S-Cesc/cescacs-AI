@@ -4,7 +4,7 @@ import { extractPositionHeuristicFeatures } from '../core/heuristicFeatures';
 import { hexDistance, hexThreeColorIndex, parseCtl } from '../core/hexCoords';
 
 export const DEFAULT_HEURISTIC_WEIGHTS: EvaluatorWeights = {
-  version: 'weights-v3-king-court-pin-qsearch',
+  version: 'weights-v4-troop-phase-threat-qsearch',
   material: {
     K: 20000,
     D: 1600,
@@ -22,6 +22,10 @@ export const DEFAULT_HEURISTIC_WEIGHTS: EvaluatorWeights = {
   kingMobilityWeight: 5,
   ownCourtControlWeight: 4,
   softPinPenaltyWeight: 25,
+  troopStructureWeight: 15,
+  openingDisciplineWeight: 20,
+  endgamePawnWeight: 10,
+  threatPenaltyWeight: 3,
 };
 
 const CENTER_HEX = { q: 0, line: 14 }; // F14
@@ -41,6 +45,7 @@ export class CpuReferenceEvaluator implements IBatchEvaluator {
 
   private evaluateSingle(state: GameState): number {
     let score = 0;
+    let rawCenterScore = 0;
     const whiteBishopColors = new Set<0 | 1 | 2>();
     const blackBishopColors = new Set<0 | 1 | 2>();
 
@@ -49,7 +54,8 @@ export class CpuReferenceEvaluator implements IBatchEvaluator {
       const coord = parseCtl(key);
       const distFromF14 = coord ? hexDistance(CENTER_HEX, coord) : 7;
       const centerBonus = Math.max(0, 7 - distFromF14) * this.weights.centerControlBonusPerRing;
-      score += sign * (this.weights.material[piece.type] + centerBonus);
+      score += sign * this.weights.material[piece.type];
+      rawCenterScore += sign * centerBonus;
 
       if (piece.type === 'J' && coord) {
         const cIdx = hexThreeColorIndex(coord);
@@ -62,21 +68,36 @@ export class CpuReferenceEvaluator implements IBatchEvaluator {
     if (blackBishopColors.size === 3) score -= this.weights.threeBishopBonus;
 
     const features = extractPositionHeuristicFeatures(state);
+    if (features.endgameAssessment.isStrictInsufficientMaterial) {
+      return 0;
+    }
 
-    // Piece mobility after deducting soft-pinned off-ray uncovering moves
-    score +=
-      (state.turn === 'w' ? 1 : -1) *
-      features.activeEffectiveMobility *
-      this.weights.mobilityWeight;
+    // Phase-scaled center control (exact integer truncation matching CUDA kernel)
+    score += Math.trunc((rawCenterScore * features.phases.centerScalePct) / 100);
 
-    // 1) King mobility differential (White safe King moves - Black safe King moves)
+    // Phase- and pin-adjusted piece mobility differential
+    score += features.mobilityDiff * this.weights.mobilityWeight;
+
+    // 1) King mobility differential
     score += features.kingMobilityDiff * this.weights.kingMobilityWeight;
 
-    // 2) Own court domination differential (White <= line 8 vs Black >= line 20)
+    // 2) Own court domination differential
     score += features.ownCourtDiff * this.weights.ownCourtControlWeight;
 
-    // 3) Soft-pin tactical penalty differential (penalizes moving pieces shielding higher/undefended targets)
+    // 3) Soft-pin tactical penalty differential
     score += features.softPinDiff * this.weights.softPinPenaltyWeight;
+
+    // 4) Troop structure (pawn chains, elephant walls, islands, backward & passed pawns)
+    score += features.troopStructureDiff * this.weights.troopStructureWeight;
+
+    // 5) Opening discipline (major/medium rear support vs premature mobilization)
+    score += features.openingDisciplineDiff * this.weights.openingDisciplineWeight;
+
+    // 6) Endgame advanced/defended pawns & unused elephant obsolescence
+    score += features.endgamePawnDiff * this.weights.endgamePawnWeight;
+
+    // 7) Static threatened piece penalty (undefended or lower-valued attacker)
+    score += features.threatPenaltyDiff * this.weights.threatPenaltyWeight;
 
     return score;
   }

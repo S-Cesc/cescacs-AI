@@ -5,6 +5,7 @@ import { BoardPresenter } from './adapters/boardPresenter';
 import { BoardController, TextCommandController } from './adapters/controllers';
 import { CpuReferenceEvaluator } from './adapters/cpuEvaluatorAdapter';
 import { CudaEvaluatorAdapter } from './adapters/cudaEvaluatorAdapter';
+import { CescacsOpeningBook } from './adapters/openingBookAdapter';
 import { SwitchableBatchEvaluator } from './adapters/switchableEvaluator';
 import { BroadcastNetworkTransport } from './adapters/network/broadcastTransport';
 import { SwitchableNetworkTransport } from './adapters/network/switchableTransport';
@@ -20,6 +21,7 @@ import { EvaluatorMode, EvaluatorPanel } from './infrastructure/EvaluatorPanel';
 import { HexBoardUI } from './infrastructure/HexBoardUI';
 import { NetworkPanel, TransportMode } from './infrastructure/NetworkPanel';
 import { NotationDocsViewer } from './infrastructure/NotationDocsViewer';
+import { OpeningBookPanel } from './infrastructure/OpeningBookPanel';
 
 type ActiveTab = 'context' | 'notation' | 'prototype' | 'layers';
 
@@ -27,29 +29,29 @@ const ARCHITECTURE_LAYERS = [
   {
     layer: '01. Domain (src/core/)',
     files:
-      'hexCoords.ts · gameState.ts · ruleEngine.ts · positionAnalysis.ts · notation.ts · gameArchive.ts',
+      'hexCoords.ts · gameState.ts · ruleEngine.ts · positionAnalysis.ts · notation.ts · zobrist.ts · gameArchive.ts',
     summary:
-      'Official 169-hex CTL board (P..Z × 0..28), 9 C\'escacs pieces (P, E, J, N, G, R, V, D, K), full move rules, threat analysis, PDTL, CTL-AN, saved game archives (optional initialPdtl + moves), and email formatting. Zero outer imports.',
+      'Official 169-hex CTL board (P..Z × 0..28), 9 C\'escacs pieces (P, E, J, N, G, R, V, D, K), full move rules, threat analysis, 64-bit Zobrist hashing, PDTL, CTL-AN, saved game archives, and email formatting. Zero outer imports.',
   },
   {
     layer: '02. Application (src/application/)',
-    files: 'ports.ts · useCases.ts · explorationService.ts',
+    files: 'ports.ts · useCases.ts · explorationService.ts · quiescenceSearch.ts',
     summary:
-      'GameCoordinator orchestrating SubmitMove, SetupPositionFromText (PDTL), LoadGame, SyncGameToNetwork, ApplyRemoteMove, EvaluateBestMoves, and dual-side exploration analysis via IGamePresenter, INetworkTransport, and IBatchEvaluator.',
+      'GameCoordinator orchestrating SubmitMove, SetupPositionFromText (PDTL), LoadGame, SyncGameToNetwork, EvaluateBestMoves (with check-aware Quiescence Search), and exploration analysis via IGamePresenter, INetworkTransport, IBatchEvaluator, and IOpeningBookPort.',
   },
   {
     layer: '03. Interface Adapters (src/adapters/)',
     files:
-      'boardPresenter.ts · controllers.ts · cpuEvaluatorAdapter.ts · cudaEvaluatorAdapter.ts · cudaSoaCodec.ts · switchableEvaluator.ts · network/*',
+      'boardPresenter.ts · controllers.ts · cpuEvaluatorAdapter.ts · cudaEvaluatorAdapter.ts · cudaSoaCodec.ts · openingBookAdapter.ts · network/*',
     summary:
-      'BoardPresenter converts domain state into BoardViewModel. CpuReferenceEvaluator and CudaEvaluatorAdapter (SoA binary HTTP bridge) swap behind SwitchableBatchEvaluator; network adapters swap behind SwitchableNetworkTransport.',
+      'BoardPresenter converts domain state into BoardViewModel. CpuReferenceEvaluator and CudaEvaluatorAdapter (SoA binary HTTP bridge) swap behind SwitchableBatchEvaluator; CescacsOpeningBook implements IOpeningBookPort.',
   },
   {
     layer: '04. Frameworks & Drivers (src/infrastructure/ + cuda/)',
     files:
-      'HexBoardUI.tsx · ExplorationBoardModal.tsx · PositionEditorBar.tsx · EvaluatorPanel.tsx · NetworkPanel.tsx · cuda/cescacs_eval.cu',
+      'HexBoardUI.tsx · ExplorationBoardModal.tsx · OpeningBookPanel.tsx · PositionEditorBar.tsx · EvaluatorPanel.tsx · NetworkPanel.tsx · cuda/cescacs_eval.cu',
     summary:
-      'Concrete 169-hex SVG board renderer, isolated variation/threat exploration sandbox, visual custom initial position editor, email/archive workflows, static-web Bluetooth/LAN pairing UI, and CUDA SoA GPU kernel + pinned-memory C++ HTTP server.',
+      'Concrete 169-hex SVG board renderer, isolated variation/threat exploration sandbox, Zobrist Opening Book builder/explorer, visual custom initial position editor, email/archive workflows, and CUDA SoA GPU kernel + pinned-memory C++ HTTP server.',
   },
 ];
 
@@ -82,6 +84,7 @@ export default function App() {
       switchableTransport,
       switchableEvaluator
     );
+    const openingBook = new CescacsOpeningBook(true);
     const boardController = new BoardController(coordinator);
     const textController = new TextCommandController(coordinator);
 
@@ -95,6 +98,7 @@ export default function App() {
       cpuEvaluator,
       cudaEvaluator,
       switchableEvaluator,
+      openingBook,
       coordinator,
       boardController,
       textController,
@@ -252,12 +256,27 @@ export default function App() {
             viewModel={viewModel}
             boardController={wiring.boardController}
             textController={wiring.textController}
+            openingBookSlot={
+              <OpeningBookPanel
+                openingBook={wiring.openingBook}
+                currentState={wiring.coordinator.getState()}
+                initialPdtl={viewModel.initialPdtl}
+                onPlayMoveNotation={(notation) =>
+                  wiring.textController.submitMoveText(notation, { broadcast: true })
+                }
+                onLoadLineMoves={(moves) => wiring.textController.loadGame('', moves, true)}
+              />
+            }
             evaluatorPanelSlot={
               <EvaluatorPanel
                 mode={evaluatorMode}
                 onSelectMode={handleSelectEvaluatorMode}
                 cudaAdapter={wiring.cudaEvaluator}
                 candidateMoves={viewModel.candidateMoves}
+                bookMoves={wiring.openingBook.lookup(wiring.coordinator.getState())}
+                onPlayBookMove={(notation) =>
+                  wiring.textController.submitMoveText(notation, { broadcast: true })
+                }
                 onEvaluate={() => wiring.boardController.handleEvaluateBestMoves()}
               />
             }

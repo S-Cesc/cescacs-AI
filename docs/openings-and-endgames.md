@@ -34,10 +34,28 @@ Aquesta definició permet obtenir **exactament la mateixa clau de 64 bits** tant
   - Els **5 salts del rei** i les **24 combinacions d'enroc** (`KRK`, `KRD`, `KRR`).
   - L'ús de la **cavalcada del cavall (`N`)** i la conservació de la **parella/trio d'alfils dels 3 colors** (`+100` cp).
 
-### Polítiques de selecció
-- **Mode torneig / millor línia**: Escull la jugada amb millor puntuació històrica i freqüència mínima verificada.
-- **Mode *self-play* / entrenament**: Aplica mostreig ponderat per temperatura (*softmax*) durant les primeres jugades per generar diversitat d'obertures sense desviar-se cap a errors greus.
+### Polítiques de selecció i implementació al prototip
+- **Mode torneig (`tournament`)**: Escull la jugada amb millor pes i freqüència verificada.
+- **Mode *self-play* / entrenament (`selfplay`)**: Aplica mostreig ponderat per temperatura ($w_i^{1/T}$) durant les primeres jugades per generar diversitat d'obertures sense desviar-se cap a errors greus.
 - **Posicions inicials personalitzades**: Quan una partida comença des d'un `initialPdtl` no estàndard (`initialPdtl !== ""`), el llibre estàndard es salta directament i el motor entra en cerca CPU + CUDA des de la jugada 1.
+
+### Implementació i format `cescacs-opening-book-v1`
+- **Hashing Zobrist (`src/core/zobrist.ts`)**: `computeZobristKey(state)` genera claus deterministes de 64 bits (SplitMix64 sobre `169 × 18` claus peça-hexcac + torn + 6 banderes `RKRrkr` + objectiu al pas/esquiu), i `canonicalPdtl4(state)` extreu els 4 primers camps del `PDTL`.
+- **Adaptador i repertori base (`src/adapters/openingBookAdapter.ts`)**: `CescacsOpeningBook` implementa `IOpeningBookPort` amb 8 línies inicials verificades (Ales Obliqües amb transposició Zobrist, Salts Triples Centrals i Lateral, Sistemes del Pegàs Occidental/Oriental i Cavalcada de Cavall), importació de línies `CTL-AN` / `CTL-PGN` i persistència JSON `cescacs-opening-book-v1`:
+  ```json
+  {
+    "format": "cescacs-opening-book-v1",
+    "hashSpec": "zobrist-64bit-pdtl4-169x18",
+    "entries": [
+      {
+        "zobristHex": "0123456789abcdef",
+        "canonicalPdtl4": "/28:v/.../ w RKRrkr -",
+        "moves": [{ "moveNotation": "I5‐K6", "weight": 120, "openingName": "Obertura de les Ales Obliqües" }]
+      }
+    ]
+  }
+  ```
+- **Gestor interactiu (`Hex Prototype → Openings` i `Analysis`)**: Permet consultar les jugades del llibre per a la posició actual, jugar-les directament, ajustar pesos (`+10` / `-10`), desar la partida en curs com a nova línia del llibre, importar transcripcions i exportar el fitxer `cescacs-opening-book-v1.json`.
 
 ---
 
@@ -55,14 +73,33 @@ Un motor de C'escacs **no pot reutilitzar heurístics ni taules de finals d'esca
 3. **Regla dels 50 / 75 moviments i repeticions**:
    - El comptador `halfmoveClock` (camp 5 del `PDTL`) es reinicia amb qualsevol moviment de peó (incloent-hi salts de 2, 3 o oblics de 60°) o captura. A `50` jugades (100 mitges jugades) sense captura ni moviment de peó es pot reclamar taules (`1-1`), i a `75` són automàtiques; igualment per repetició triple/quíntuple de posició.
 
+### Còmput de finals, per Dave McCooey (`cescacs.orgfree.com/ca/the-corner.html`)
+A més de les regles oficials de desempat (`3-0` / `2-1` / `1-1`), l'avaluador del motor i `src/core/endgameKnowledge.ts` integren explícitament els resultats computacionals de **Dave McCooey** sobre hexcaquers de 91 i 169 caselles, juntament amb la definició oficial de **Material insuficient**:
+
+1. **Material mínim per fer mat a un Rei solitari (169 hexcacs)**:
+   - Cal disposar, com a mínim, d'**una peça major** (`R`, `V` o `D`), o bé d'**una peça mitjana (`G`, Pegàs) + una peça menor (`N` o `J`)**, o d'un peó que pugui coronar.
+   - **Material insuficient estricte (`1-1` automàtic)**: sense peons, si un bàndol només té el Rei i l'altre té únicament `K`, `K+N`, `K+J` o `K+E`, el mat és impossible (`0 cp` tant en l'avaluació estàtica com en *Quiescence Search*).
+2. **Notable excepció de 169 hexcacs (`K + 2N vs K`) i finals sense mat forçat**:
+   - **`K + 2N vs K`**: Tot i que als taulers de 91 caselles (Gliński / McCooey) dos Cavalls poden forçar el mat, **als hexcaquers de 169 caselles de C'escacs NO poden forçar escac i mat** a un Rei solitari.
+   - **`K + N + J vs K`** (`0.5%` de posicions amb mat) i **`K + 2J vs K`** (`0.17%`), així com **`K + G vs K`** o finals amb només Elefants (`E`): es consideren material insuficient pràctic (taules pactades o regla de 50/75 jugades) i l'heurístic amorteeix la puntuació cap a `0` per evitar que el motor simplifiqui cap a un empat fals.
+3. **Resultats exactes de 3–4 peces extrapolats i propis de C'escacs (`V`, `G`, `D`, `R`, `P`)**:
+   - **`K + R vs K`**: Mat forçat (`3-0`).
+   - **`K + G + N vs K` i `K + G + J vs K`**: Ambdós poden forçar escac i mat contra un Rei solitari.
+   - **`K + R vs K + J`** (`100%` victòria) i **`K + R vs K + N`** (`99.9981%`, només `0.0019%` taules per escac perpetu).
+   - **`K + D vs K + R` vs `K + V vs K + R` vs `K + D vs K + G`**:
+     - `D` i `V` tenen una potència global similar, però **`K + D vs K + R` no venç de forma sistemàtica** (`4.3%` taules per escac perpetu + `37.2%` taules sense mat).
+     - El **Guivern/Drac (`V`) és molt superior a la Dama (`D`) contra la Torre (`R`)**, mentre que **la Dama (`D`) venç clarament el Pegàs (`G`)** i és preferible contra `G`.
+   - **`K + P vs K` sense oposició**: El Rei + Peó contra Rei solitari corona sempre que el Rei atacant sigui prou a prop per defensar el peó — **no cal l'oposició** clàssica dels escacs ortodoxos.
+
 ### Taules retrògrades en memòria (Dual Xeon + 256 GB RAM)
 - **Generació retrògrada per nombre de peces**:
-  - Finals bàsics de 3 peces (`K+D vs K`, `K+V vs K`, `K+R vs K`, `K+G vs K`, `K+P vs K`) i de 4–5 peces (`K+J+J vs K`, `K+J+N vs K`, `K+R+P vs K+R`).
+  - Finals bàsics forçats de 3 peces (`K+D vs K`, `K+V vs K`, `K+R vs K`, `K+P vs K`) i de 4 peces (`K+G+N vs K`, `K+G+J vs K`, `K+R vs K+J/N`, `K+V vs K+R`, `K+D vs K+G`, `K+D vs K+R`), excloent-ne els casos reconeguts com a no forçats (`K+2N vs K` en 169 hexcacs, `K+G vs K`) de les cerques de mat forçat.
   - Es generen cap enrere des dels estats terminals (`3-0` i `2-1`) propagant el *Distance-To-Mate / Stalemate* sobre el tauler de 169 hexcacs.
 - **Assignació de memòria**:
   - En una estació amb **256 GB de RAM**, les taules comprimides i la *Transposition Table* (32–128 GB) es mantenen residents en memòria mitjançant **Linux HugePages (2 MB / 1 GB)** per a consultes en nanosegons.
   - En màquines amb memòria limitada (ex. 256 MB RAM), el port `ITablebasePort` s'ha de configurar en mode *no-op* o lectura sota demanda des de disc sense carregar taules completes a RAM.
 
 ### Coordinació entre Taules de Finals, Cerca CPU i CUDA
-- **A l'arrel i nodes interiors**: Si la posició entra dins el límit de peces de `ITablebasePort`, la cerca talla la branca immediatament retornant la puntuació exacta (`3-0`, `2-1`, `1-1`, `1-2`, `0-3`) amb bonificació per rapidesa (*DTM/DTC*).
-- **Fora de taules de finals**: Les fulles continuen enviant-se en lots SoA al servidor CUDA (`CudaEvaluatorAdapter`) o a `CpuReferenceEvaluator`.
+- **A l'arrel i nodes interiors**: Si la posició entra dins el límit de peces de `ITablebasePort` (o és material insuficient estricte via `assessMcCooeyEndgame`), la cerca talla la branca immediatament retornant la puntuació exacta (`3-0`, `2-1`, `1-1`, `1-2`, `0-3`) amb bonificació per rapidesa (*DTM/DTC*).
+- **Fora de taules de finals**: Les fulles inclouen els ajustos de McCooey dins el canal `endgamePawnDiff` (`endgameKnowledge.ts` → `heuristicFeatures.ts`) i s'envien en lots SoA v3 al servidor CUDA (`CudaEvaluatorAdapter`) o a `CpuReferenceEvaluator`.
+

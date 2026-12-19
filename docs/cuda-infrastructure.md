@@ -21,33 +21,35 @@ GameCoordinator (Layer 2)
 
 ---
 
-## 2. Format binari Structure-of-Arrays (`CESC` v2)
+## 2. Format binari Structure-of-Arrays (`CESC` v3)
 
 Per aconseguir lectures coalescents (*warp-coalesced loads*) a la GPU, `encodeSoABatch` organitza els `batchSize` taulers en **Structure-of-Arrays** amb alineació de *pitch* a múltiples de `32` (`WARP_SIZE`), exactament alineat amb `cuda/cescacs_soa.h`:
 
 1. **Capçalera (`PacketHeader`, 32 bytes little-endian)**:
    - `magic` (`uint32`): `0x43534543` (`"CESC"`)
-   - `version` (`uint32`): `2`
+   - `version` (`uint32`): `3`
    - `batchSize` (`uint32`): nombre de posicions al lot (`N`)
    - `pitch` (`uint32`): `ceil(N / 32) * 32`
    - `numHexes` (`uint32`): `169`
-   - `flags` (`uint32`): bit `0` = `1` si el host envia els canals topològics exactes (`mobilityCounts`, `kingMobilityDiff`, `ownCourtDiff`, `softPinDiff`)
+   - `flags` (`uint32`): bit `0` = `1` si el host envia els 9 canals topològics i de fase exactes
    - `reserved` (`uint64`): `0`
-2. **Pesos heurístics (`EvaluatorWeightsWire`, 64 bytes, 16 × `int32`)**:
+2. **Pesos heurístics (`EvaluatorWeightsWire`, 80 bytes, 20 × `int32`)**:
    - `material[0..8]` en l'ordre `[P, E, J, N, G, R, V, D, K]`
-   - `threeBishopBonus` (`100`)
-   - `centerControlBonusPerRing` (`10`)
-   - `mobilityWeight` (`2`)
-   - `kingMobilityWeight` (`5`)
-   - `ownCourtControlWeight` (`4`)
-   - `softPinPenaltyWeight` (`25`)
+   - `threeBishopBonus` (`100`), `centerControlBonusPerRing` (`10`), `mobilityWeight` (`2`)
+   - `kingMobilityWeight` (`5`), `ownCourtControlWeight` (`4`), `softPinPenaltyWeight` (`25`)
+   - `troopStructureWeight` (`15`), `openingDisciplineWeight` (`20`), `endgamePawnWeight` (`10`), `threatPenaltyWeight` (`3`)
    - `reserved` (`0`)
 3. **Arrays SoA alineats a `pitch`**:
    - `turns[pitch]` (`uint8`): `0` (Blanques) / `1` (Negres)
-   - `mobilityCounts[pitch]` (`uint16`): mobilitat efectiva del torn actiu (descomptant moviments de peces clavades que descobreixen peça superior/indefensa)
+   - `centerPhasePct[pitch]` (`int16`): factor de fase del centre (`40..115`%)
+   - `mobilityDiff[pitch]` (`int16`): diferencial simètric de mobilitat efectiva (ajustada per fase i clavades)
    - `kingMobilityDiff[pitch]` (`int16`): diferencial de mobilitat segura del Rei (`w - b`)
    - `ownCourtDiff[pitch]` (`int16`): diferencial de domini de la pròpia cort (`line <= 8` vs `line >= 20`)
    - `softPinDiff[pitch]` (`int16`): diferencial de penalització per clavades relatives (`b_risk - w_risk`)
+   - `troopStructureDiff[pitch]` (`int16`): diferencial d'estructura de tropes (peons + elefants, illes, endarrerits, passats)
+   - `openingDisciplineDiff[pitch]` (`int16`): disciplina d'obertura de peces majors i pegassos
+   - `endgamePawnDiff[pitch]` (`int16`): peons avançats/defensats i obsolescència d'elefants al final
+   - `threatPenaltyDiff[pitch]` (`int16`): diferencial de penalització per peces amenaçades
    - `hexPlanes[169 * pitch]` (`uint8`): per a cada hexcac `h` (`0..168`), `0` si buit o `(pieceCode 1..9) | (0x10 si negre)`.
 4. **Resposta del servidor**:
    - `int32[N]` en centipeons des de la perspectiva de les Blanques (`Content-Type: application/octet-stream`), amb capçaleres `X-Cuda-Kernel-Us` i `X-Cuda-Device`.
@@ -58,14 +60,13 @@ Per aconseguir lectures coalescents (*warp-coalesced loads*) a la GPU, `encodeSo
 
 - **Taules constants (`__constant__`)**:
   - `d_hex_color[169]` (`line % 3`), `d_hex_dist_f14[169]` (distància hexagonal respecte a `F14`) i `d_hex_line[169]` (línia transversal `0..28`) s'inicialitzen una vegada en arrancar.
-  - Els pesos `d_material[10]`, `d_three_bishop_bonus`, `d_center_bonus_per_ring`, `d_mobility_weight`, `d_king_mobility_weight`, `d_own_court_weight` i `d_soft_pin_penalty_weight` es carreguen a `__constant__` per a accés broadcast amb latència mínima.
+  - Els 20 `int32` de pesos d'avaluació es carreguen a `__constant__` per a accés broadcast amb latència mínima.
 - **Double-buffering i memòria fixada (*pinned memory*)**:
   - `CudaEvaluatorContext` manté dos parells de buffers fixats (`cudaMallocHost`) i dos fluxos (`cudaStream_t streams[2]`) per solapar transferències `HostToDevice` / `DeviceToHost` i execució del kernel sense bloquejar el servidor.
 - **Funció d'avaluació paral·lela (`cescacsEvalKernel`)**:
   - Cada fil `tid` processa un tauler recorrent els `169` plans `hexPlanes[h * pitch + tid]`:
-    - Suma material i control del centre (`(7 - distFromF14) * centerControlBonusPerRing`).
-    - Calcula la màscara de colors dels alfils (`J`) per aplicar el bo oficial de tres alfils (`+100` / `-100`).
-    - Quan `flags & 1`, aplica els canals exactes coalescents de mobilitat efectiva, mobilitat del rei, domini de la pròpia cort i penalització de clavades (garantint paritat total amb `CpuReferenceEvaluator`). Si `flags == 0`, aplica aproximacions paral·leles GPU de mobilitat i ocupació de cort mitjançant `d_hex_line[h]`.
+    - Suma material, calcula el control del centre escalat per `centerPhasePct[tid]` i la màscara de colors dels alfils (`J`) per aplicar el bo oficial de tres alfils (`+100` / `-100`).
+    - Quan `flags & 1`, aplica els 9 canals exactes coalescents (garantint paritat total bit a bit amb `CpuReferenceEvaluator`). Si `flags == 0`, aplica aproximacions paral·leles GPU de mobilitat i ocupació de cort mitjançant `d_hex_line[h]`.
 
 ---
 

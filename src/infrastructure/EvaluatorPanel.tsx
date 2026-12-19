@@ -4,7 +4,7 @@ import {
   CudaEvaluatorAdapter,
   CudaHealthInfo,
 } from '../adapters/cudaEvaluatorAdapter';
-import { CandidateMoveScore } from '../application/ports';
+import { CandidateMoveScore, OpeningBookMoveCandidate } from '../application/ports';
 
 export type EvaluatorMode = 'cpu' | 'cuda';
 
@@ -13,6 +13,8 @@ interface EvaluatorPanelProps {
   onSelectMode: (mode: EvaluatorMode) => void;
   cudaAdapter: CudaEvaluatorAdapter;
   candidateMoves: readonly CandidateMoveScore[];
+  bookMoves?: readonly OpeningBookMoveCandidate[];
+  onPlayBookMove?: (notation: string) => void;
   onEvaluate: () => void;
 }
 
@@ -21,6 +23,8 @@ export const EvaluatorPanel: React.FC<EvaluatorPanelProps> = ({
   onSelectMode,
   cudaAdapter,
   candidateMoves,
+  bookMoves = [],
+  onPlayBookMove,
   onEvaluate,
 }) => {
   const [endpointUrl, setEndpointUrl] = useState(() => cudaAdapter.getEndpointUrl());
@@ -192,6 +196,42 @@ export const EvaluatorPanel: React.FC<EvaluatorPanelProps> = ({
               )}
             </div>
           )}
+        </div>
+      )}
+
+      {bookMoves.length > 0 && (
+        <div className="p-3 bg-teal-50/70 border border-teal-200 rounded-lg space-y-1.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold text-teal-950">Opening Book (Zobrist 64-bit)</span>
+            <span className="font-mono text-teal-700">{bookMoves.length} hits</span>
+          </div>
+          <div className="divide-y divide-teal-100">
+            {bookMoves.slice(0, 4).map((bm) => (
+              <div
+                key={bm.moveNotation}
+                className="py-1 flex items-center justify-between gap-2 text-xs font-mono"
+              >
+                <div className="min-w-0">
+                  <span className="font-semibold text-slate-900">{bm.moveNotation}</span>
+                  {bm.openingName && (
+                    <span className="ml-2 font-sans text-teal-800 truncate">{bm.openingName}</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="text-teal-700 tabular-nums">w:{bm.weight}</span>
+                  {onPlayBookMove && (
+                    <button
+                      type="button"
+                      onClick={() => onPlayBookMove(bm.moveNotation)}
+                      className="px-2 py-0.5 font-sans text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded"
+                    >
+                      Play
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

@@ -789,6 +789,18 @@ export function generateLegalMovesFrom(state: GameState, from: HexCoord): Move[]
   });
 }
 
+export function generateAllPseudoMoves(state: GameState): Move[] {
+  const all: Move[] = [];
+  for (const [key, piece] of state.board.entries()) {
+    if (piece.color !== state.turn) continue;
+    const from = parseCtl(key);
+    if (from) {
+      all.push(...generatePseudoMovesForSquare(state, from, piece));
+    }
+  }
+  return all;
+}
+
 export function generateAllLegalMoves(state: GameState): Move[] {
   const forced = findForcedDelayedPromotions(state);
   if (forced.length > 0) return forced;
