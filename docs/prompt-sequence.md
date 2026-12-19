@@ -733,3 +733,91 @@ Sí, la **Quiescence Search** (incloent-hi l'activació per escacs, la prohibici
 
 També la pots consultar, copiar o descarregar directament des de la interfície web a les pestanyes Docs (apartat heuristics-and-learning.md) i Context Spec.
 
+---
+
+<mark>Em pots ajudar en l'elaboració d'un llibre d'obertures (openings)?</mark> Gemini 4 Hydrogen
+Ran for 2min 40s
+
+- Implement 64-bit Zobrist hashing and book contractsListo
+- Build curated C'escacs opening book adapterListo
+- Add interactive Opening Book manager UIListo
+- Update documentation and verify build
+
+Sí! S'ha implementat un sistema complet de **Llibre d'Obertures amb hashing Zobrist de 64 bits** integrat directament al prototip per ajudar-te a elaborar, ampliar i exportar el teu propi repertori de C'escacs:
+
+- **Clau Zobrist de 64 bits i transposicions**: calcula la clau determinista sobre els 4 primers camps del PDTL (169 × 18 claus peça-hexcac, torn actiu, 6 drets d'enroc/salt RKRrkr i captura al pas/peó esquiu), reconeixent transposicions automàticament.
+
+- **Repertori inicial curat**: inclou 8 línies d'obertura validades legalment i ponderades (Ales Obliqües amb transposició, Salts Triples Centrals de Dama/Rei, Salt Triple Lateral, Sistemes del Pegàs Occidental/Oriental i Cavalcada de Cavall Oriental).
+
+- **Gestor interactiu a Hex Prototype → Openings (i integrat a Analysis)**: permet veure les jugades del llibre per a la posició actual, reproduir-les o ajustar-ne els pesos (+10 / -10), desar qualsevol partida jugada en curs com a nova línia amb nom, importar transcripcions CTL-AN / CTL-PGN i exportar/importar el llibre complet en format JSON (cescacs-opening-book-v1.json) documentat a docs/openings-and-endgames.md.
+
+---
+
+<mark>I want to add more heuristics:</mark>
+>1) Pawn (troup) structure:
+>
+>When in C'escacs we talk about pawn structures, usually we are talking about troop structures, which include the elephants.
+>
+>Pawn chains are valuable, but even more are pawn walls supported by elefants, which block columns, oblique files and diagonals.
+>
+>Pawn islands are noticeable when they are separated by more than one open column, as pawns can change their column. This is why there is no penalty for doubled pawns. Elephants are part of pawn islands. Isolated pawns (isolanis), as for pawn >islands, they are noticeable only when there are more than one open column throw it and the nearest pawn island, single pawn, or elephant. They are really a singleton pawn island. More than three pawn islands must have a penalty for >unconnected pawns (for each of the pawn in the smaller islands). A pawn wall or pawn chain will be rewarded for each pawn island below that number, but each undefended pawn on such structure will have a penalty. Pawns in the initial setup do >not count for pawn island definitions, provided that they are defended. So, the initial setup has a penalty for the two flank isolated and undefended pawns.
+>
+>Backward pawns, pawns lagging behind neighbors, also must be considered as another separated pawn island, even when there are other pawns in neighboring columns that are far away. More than three steps away make it count as a separated island, >which means at least two moves to reach pawns in the next island, but, in fact, at least three moves to get defended by them.
+>
+>Passed pawns: Pawns with no enemy pawns ahead on their file or adjacent files are also rewarded.
+>
+>2) Game phases:
+>
+>There is three clear phases in the game:
+>  I) Opening: The main players are the pawns and elephants. The minor pieces (knights and bishops) play a supporting role, exploiting the enemy’s weaknesses. In this phase, chains of pawns and pawn walls are formed, and control of the centre >of the board is decided. The major pieces must not yet be involved, and penalties are incurred if they are mobilised. Their mobility need not be taken into account, except when they participate from a rear position in support of the minor >pieces. Even the medium pieces (pegasuses) must not be mobilised either, although they may take up a rear position – always a safe one – to support the minor pieces. Approximately the first fifteen moves define the opening phase.
+>
+> II) Midle game: The game begins to take shape. At this stage heuristics prove more effective. It is important to secure good mobility for the major pieces, and one should try to reach this phase with as much material as possible and sound >pawn structures.
+>
+>III) End game: The endgame can be considered to have begun when one of the players has lost a large part of their material: they have only one major piece, or none at all, supported by minor and medium pieces, or two major pieces, but without >support from other pieces. Pawns become important, and an advanced, well-defended pawn can determine the outcome of the game. The elephants are no longer of use, unless they can still protect a pawn.
+>
+>Many heuristics change according to the phase the game is in. The transition between these three phases is not abrupt. Ideally, the affected heuristics will change progressively as one phase gives way to the next.
+>
+>3) Threatened pieces:
+>A piece under threat incurs a penalty if:
+>a) It is undefended.
+>b) Even if defended, the piece (the lowest valued one) threatening it is of a lower value.
+>The penalty is proportional to the value of the piece, and when it is defended, proportional to the difference in value between the piece and the piece that can make the capture. Note that this condition has been used to perform Quiescence >Search calculations; the heuristic offers an static value for the board position in such situation, but the Quiescence Search is needed because the position after the capture chain must be evaluated, as it can introduce a new threat; even a lower valued piece can gain a privileged position.
+
+Gemini 4 Hydrogen Ran for 3min 56s
+
+Added all three heuristic families across the CPU evaluator (weights-v4-troop-phase-threat-qsearch), Quiescence Search triggers, and the CUDA SoA v3 binary protocol/kernel, with updated specifications in docs/heuristics-and-learning.md, docs/cuda-infrastructure.md, and context.md:
+
+- **Pawn / Troop Structure (Pawns + Elephants)**: Rewards 30° pawn chains and Elephant-supported walls; groups islands by > 1 open column gap (no doubled-pawn penalty) while exempting defended initial-setup pawns so only the undefended flank isolanis count initially; splits backward pawns lagging > 3 hex steps ahead of neighbors into separate islands; penalizes > 3 islands or undefended pawns in consolidated walls; and rewards passed pawns.
+
+- **Smooth Progressive Game Phases**: Continuously blends Opening (~15 moves, cosine ramp), Middlegame, and Endgame (<= 1 major with support or 2 majors without support). In the Opening, major pieces (R, V, D) and Pegasuses (G) incur penalties if mobilized beyond safe rear support of minors (with non-rear major mobility ignored); in the Endgame, advanced defended/passed pawns gain strong bonuses while Elephants not protecting a friendly pawn lose utility.
+
+- **Threatened Pieces (Static + Quiescence Search)**: Applies a static penalty proportional to piece value when undefended (30%) or proportional to value(piece) - value(lowestAttacker) when defended against a lower-valued attacker, and now also triggers Quiescence Search whenever a move lands defended against a strictly lower-valued attacker.
+
+---
+
+<mark>Per als finals, has tingut en compte el "Còmput de finals, per Dave McCooey"? Es troba en la pàgina "https://cescacs.orgfree.com/ca/the-corner.html", although it is not available in english.</mark> Gemini 4 Hydrogen
+Ran for 2min 46s
+
+Fins ara **no s'havia integrat explícitament** el «_Còmput de finals, per Dave McCooey_» (https://cescacs.orgfree.com/ca/the-corner.html); de fet, la documentació prèvia fins i tot llistava erròniament K+J+J vs K i K+J+N vs K com a finals bàsics guanyadors sense reflectir les particularitats dels **169 hexcacs** de C'escacs.
+
+Un cop consultada la pàgina oficial (i l'entrada de Material insuficient del glossari), ja ho he integrat tant als **heurístics de final i a la Quiescence Search** com a la documentació:
+
+- **Material insuficient i excepció dels 169 hexcacs** (K+2N vs K): K vs K, K+N vs K, K+J vs K i K+E vs K s'avaluen com a taules teòriques (0 cp / 1-1). A més, s'amorteeixen fortament els finals que no forcen mat a C'escacs —especialment K+2N vs K (que sí força mat en 91 hexcacs de Gliński/McCooey, però no en 169 hexcacs), així com K+G vs K, K+N+J vs K (0.5%) i K+2J vs K (0.17%)— perquè el motor eviti simplificar-hi.
+
+- **Peces pròpies de C'escacs** (V, G, D, R, P): es reconeixen com a mats forçats K+G+N vs K, K+G+J vs K i els finals amb peça major (empenyent el Rei rival al marge per 3-0), s'ajusta la fortalesa de K+D vs K+R (~41.5% de taules entre escac perpetu i no-mat), es premia la superioritat del **Drac** (V) **contra Torre** (R), la victòria de la **Dama** (D) **contra Pegàs** (G) i de K+R vs K+J/N, i en K+P vs K es bonifica la proximitat del Rei atacant per defensar el peó fins a la coronació **sense necessitat d'oposició**.
+
+---
+
+<mark>Ha quedat documentat?</mark> Gemini 4 Hydrogen
+Ran for 3s
+
+Sí, ha quedat documentat completament en tres llocs del repositori:
+
+1. docs/openings-and-endgames.md: s'ha afegit l'apartat «Còmput de finals, per Dave McCooey (cescacs.orgfree.com/ca/the-corner.html)» dins la secció de finals (amb el material mínim per fer mat, l'excepció de K+2N vs K en 169 hexcacs, els percentatges de K+D vs K+R, K+R vs K+J/N, K+G+N/J, V vs R, D vs G i K+P vs K sense oposició) i s'ha corregit la llista de taules retrògrades de 3–4 peces.
+
+2. docs/heuristics-and-learning.md (secció 3.6, Final) i context.md: documenten com el mòdul endgameKnowledge s'integra a endgamePawnDiff (tant a CPU com al paquet CUDA SoA v3) i a la Quiescence Search.
+
+---
+
+
+
