@@ -89,6 +89,7 @@ After upgrading to a newer GPU, run `make clean && make GPU_ARCH=native` to emit
 .
 ├── README.md                  # Quickstart & commands to run the prototype
 ├── context.md                 # Full Clean Architecture, CUDA/Xeon & self-learning spec
+├── Usual-search-optimizations.md # Search optimization reference (TT, MVV-LVA/SEE, Killers, History, LMR, PVS, Q-search, Delta, NMP, IIR) & prototype checklist
 ├── cuda/                      # Native C++17 / CUDA SoA kernel & HTTP bridge daemon
 │   ├── cescacs_soa.h          # Binary CESC packet & weights wire layout
 │   ├── cescacs_eval.cu        # Coalesced SoA GPU kernel & double-buffered pinned memory
@@ -105,7 +106,8 @@ After upgrading to a newer GPU, run `make clean && make GPU_ARCH=native` to emit
 │   ├── heuristics-and-learning.md # Heuristic weights, initial values, pins, Quiescence Search & self-learning
 │   ├── ml-pipeline-guide.md   # Step-by-step guide (Catalan) to launch the ML training pipeline
 │   ├── openings-and-endgames.md # Opening book, Zobrist keys & endgame tablebases spec
-│   └── custom-ui.md           # Developer guide (Catalan) for replacing the prototype UI
+│   ├── custom-ui.md           # Developer guide (Catalan) for replacing the prototype UI
+│   └── prompt-sequence.md     # Full history of prompts used to guide the construction of this software
 └── src/
     ├── core/                  # Layer 1: Pure domain & rules (zero external dependencies)
     ├── application/           # Layer 2: GameCoordinator & ports
