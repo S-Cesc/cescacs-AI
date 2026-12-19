@@ -835,3 +835,293 @@ En concret:
 Ran for 5min 47s
 
 S'ha integrat una cerca **Alfa-Beta Negamax amb aprofundiment iteratiu (PVS, taula de transposició Zobrist, Killers i History)** tant al recomanador principal com al tauler d'exploració dual. L'ordenació dels moviments als nodes interiors fa servir una **avaluació estàtica simplificada i molt eficient** que descarta els càlculs costosos (mobilitat, mapes d'atacs globals, clavades toves i escanejos d'illes/cort) —reservats per a les fulles tranquil·les de l'arbre—, mantenint senyals significatius com material, control central per fase, disciplina d'obertura, estructura local de tropa i seguretat bàsica. La cerca **Quiescence** queda reservada exclusivament per a les **fulles horitzó conflictives** de l'arbre Alfa-Beta (escacs, captures de peces defensades o peces mogudes que queden amenaçades).
+
+---
+
+<mark>Consulta "@/docs/Usual-search-optimizations.md". No facis encara cap modificació en el projecte. Pots modificar el document que et dono com a referència si trobes situacions que no queden ben explicades o que cal introduir explicació adicional; No és una font exhaustiva, i potser has d'afegir contingut. tampoc pots prendre aquesta font com a infalible, i podria existir algun error amagat.</mark>
+<mark>Has de fer:</mark>
+    <mark>1. Modificacions necessàries en el document "@/docs/Usual-search-optimizations.md"</mark>
+    <mark>2. Una check-list amb les tècniques allí documentades indicant si hi són incorporades o no en l'algorisme actual del prototip.</mark>
+    <mark>No facis canvis en el codi.</mark>
+Gemini Helium Ran for 20s
+
+No he pogut trobar el fitxer docs/Usual-search-optimizations.md enlloc del projecte (ni dins /docs/ ni en cap altre directori del repositori). Els fitxers presents a /docs/ actualment són:
+
+cuda-infrastructure.md, custom-ui.md, email-and-games.md, exploration-sandbox.md, heuristics-and-learning.md, ml-pipeline-guide.md, networking.md, notation.md, openings-and-endgames.md, prompt-sequence.md i rules.md.
+
+No he fet cap canvi al codi ni a la documentació. Quan afegeixis docs/Usual-search-optimizations.md al projecte (o m'enganxis el seu contingut directament aquí), faré les correccions i ampliacions necessàries al document i et prepararé la check-list detallada comparant cada tècnica amb la implementació actual (alphaBetaSearch.ts i quiescenceSearch.ts).
+
+---
+
+<mark>Ja he actualitzat el contingut amb el repositori GitHub. Repeteix la petició anterior.</mark>
+Gemini Helium Ran for 1min 39s
+
+S'ha trobat el document a l'arrel del repositori (/Usual-search-optimizations.md, no dins /docs/). No s'ha modificat cap fitxer de codi.
+
+### 1) Principals correccions i ampliacions fetes a /Usual-search-optimizations.md
+
+- **Col·lisions d'escala a TT / MVV-LVA / Killers**: al pseudocodi original TT = 10.000 i captura = 8.000 + MVV-LVA, de manera que un P×D donava 16.900 (superant el moviment Hash) i una captura perdedora D×P (8.100) superava els Killers (7.000). S'han separat en bandes no solapades (1.000.000, 100.000+, 90.000+, 80.000/75.000, 0..50.000, -100.000+), afegint l'avís dels valors de C'escacs (D=1600, V=1500).
+
+- **Taula de transposició (TT)**: s'han afegit les fites EXACT / LOWER / UPPER, la normalització de puntuacions de mat per ply, el reemplaçament/col·lisions Zobrist, els camps inclosos/exclosos a la clau i l'aclariment que només s'estalvia ordenar si hi ha generació per etapes.
+
+- **LMR i combinació PVS + LMR (error ocult corregit)**:
+
+  - El fragment bàsic de LMR no comprovava !givesCheck.
+
+  - Al pseudocodi combinat, quan R quedava acotat a 0 (depth=3, node PV, killer), s'executaven dos cops la cerca de finestra zero a depth - 1; s'ha corregit amb if (R > 0) i una variable booleana en lloc del sentinella alpha + 1.
+
+  - S'ha afegit la comprovació obligatòria de mat/ofegat quan no hi ha jugades legals (a C'escacs l'ofegat puntua 2-1/1-2, no taules), el matís fail-hard vs fail-soft, el comptatge exclusiu de jugades legals i el detall de la History Heuristic.
+
+- **Quiescence Search (dos errors importants corregits)**:
+
+  - El pseudocodi feia stand-pat sempre, fins i tot estant en escac (il·legal); ara força les evasions legals, comprova mat/ofegat i inclou promocions/escacs i límit de profunditat.
+
+  - S'ha corregit la confusió entre SEE Pruning (SEE < 0) i Delta Pruning (standPat + valor(capturada) + marge < alfa).
+
+  - L'Aprofundiment Iteratiu (ID) s'ha mogut fora de la secció de Quiescence perquè és una optimització de la cerca principal.
+
+- **Null Move Pruning (NMP)**: faltava passar allowNullMove = false a la crida recursiva, netejar enPassantField i actualitzar Zobrist (crític a C'escacs per @/@@), el filtre staticEval >= beta i la protecció contra propagar puntuacions de mat no verificades.
+
+- **Tècniques afegides**: nova secció amb **Iterative Deepening**, **Aspiration Windows**, **Futility / Reverse Futility Pruning**, **Check/Singular Extensions**, **IID/IIR**, **Countermove Heuristic**, **Staged Move Gen / Lazy Legality i Repeticions / regla 50 jugades / material insuficient**.
+
+### 2) Check-list: estat real al prototip actual
+(Referència: alphaBetaSearch.ts, quiescenceSearch.ts, zobrist.ts, heuristicFeatures.ts)
+
+
+|                                                        |             |                                                                                                                                                                                                                                                        |
+| ------------------------------------------------------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Tècnica                                                | Estat       | Detall al prototip actual                                                                                                                                                                                                                              |
+| **Negamax + Poda Alfa-Beta**                           | **Sí**      | Implementat a negamaxAlphaBeta.                                                                                                                                                                                                                        |
+| **Iterative Deepening (ID)**                           | **Sí**      | Iteració depth 1..maxDepth amb tall de pressupost (0.65 × timeBudgetMs / maxNodes).                                                                                                                                                                    |
+| **Taula de Transposició (TT) + Zobrist 64-bit**        | **Parcial** | Guarda depth, score, flag (EXACT/LOWER/UPPER) i bestMoveNotation sobre Map. Falta: normalització de mat per ply, política de reemplaçament amb mida fixa i persistència entre torns.                                                                   |
+| **Moviment Hash (TT Move) en ordenació**               | **Sí**      | Prioritat màxima (+200.000).                                                                                                                                                                                                                           |
+| **MVV-LVA + degradació de captures defensades**        | **Parcial** | 8.000 + capVal*4 - moverVal amb penalització si capVal < moverVal i l'hexcac destí és atacat. Falta: **SEE recursiu complet** de tota la cadena d'intercanvis.                                                                                         |
+| **Ordenació ràpida simplificada (avaluació interior)** | **Sí**      | scoreMoveFastIncremental<br><br>+ evaluatePositionFastForOrdering<br><br>, reservant les heurístiques costoses per a les fulles.                                                                                                                       |
+| **Promocions i escacs en ordenació**                   | **Sí**      | +7.000 + valor(promoció)*2 i +1.800 amb couldMoveGiveCheck.                                                                                                                                                                                            |
+| **Moviments Killer**                                   | **Sí**      | 2 ranures per ply (+4.500 / +3.500). Matís: només filtra !move.captured (no exclou promocions explícitament).                                                                                                                                          |
+| **History Heuristic**                                  | **Parcial** | history.get(notation) amb += depth*depth*12, topall 3.000. Falta: càstig (malus) a les jugades prèvies i aging/gravetat.                                                                                                                               |
+| **Principal Variation Search (PVS / NegaScout)**       | **Sí**      | Dins l'arbre i a l'arrel (depth >= 2), amb finestra completa a depth === 1 i preservació del valor previ en fail-low.                                                                                                                                  |
+| **Quiescence Search**                                  | **Sí**      | quiescenceAlphaBeta amb finestres [alpha, beta], **reservada exclusivament a fulles horitzó conflictives** (needsQuiescenceResolution), **sense stand-pat en escac**, extensió +1 en escac, ofegat 2-1 (-500) i pressupost maxQDepth/maxQNodesPerLeaf. |
+| **SEE complet (Static Exchange Evaluation)**           | **No**      | Només comprovació puntual de defensa d'un hexcac (isHexAttackedBy / getLowestAttackerValue).                                                                                                                                                           |
+| **Delta Pruning (a Quiescence)**                       | **No**      | No implementat.                                                                                                                                                                                                                                        |
+| **Late Move Reductions (LMR) / PVS+LMR**               | **No**      | No implementat.                                                                                                                                                                                                                                        |
+| **Null Move Pruning (NMP)**                            | **No**      | No implementat.                                                                                                                                                                                                                                        |
+| **Aspiration Windows**                                 | **No**      | L'arrel usa finestra completa [-INF, INF].                                                                                                                                                                                                             |
+| **Futility / Reverse Futility Pruning (RFP)**          | **No**      | No implementat.                                                                                                                                                                                                                                        |
+| **Check / Singular Extensions (arbre principal)**      | **No**      | Només hi ha extensió +1 en escac **dins de Quiescence**, no a negamaxAlphaBeta.                                                                                                                                                                        |
+| **IID / IIR**                                          | **No**      | No implementat.                                                                                                                                                                                                                                        |
+| **Countermove Heuristic**                              | **No**      | No implementat.                                                                                                                                                                                                                                        |
+| **Lazy Legality Checking**                             | **Sí**      | Nodes interiors amb generateAllPseudoMoves + isKingInCheck només en expandir; fulles tranquil·les amb hasAnyLegalMove (early exit).                                                                                                                    |
+| **Staged Move Generation**                             | **No**      | Encara ordena tota la llista de pseudo-moviments abans d'entrar al bucle.                                                                                                                                                                              |
+| **Material insuficient / Repeticions / 50 jugades**    | **Parcial** | Material insuficient de McCooey sí (assessMcCooeyEndgame); repeticions Zobrist i halfmoveClock >= 100 encara **no** es comproven dins de negamaxAlphaBeta.                                                                                             |
+
+---
+
+<mark>Aquesta checklist la incorporarem en el document "/Usual.search-optimizations", però primer la revisem; D'acord amb les conclusions anteriors (checklist), millora la TT</mark>
+Gemini Helium
+Ran for 1min 11s
+
+S'ha implementat la nova Taula de Transposició (src/application/transpositionTable.ts) i s'ha integrat a alphaBetaSearch.ts, explorationService.ts i useCases.ts cobrint tots els punts pendents de la checklist:
+
+- **Mida fixa i reemplaçament en 2 vies (bucketed)**: 65.536 buckets (131.072 entrades) amb ranura depth-preferred (slot 0) i ranura always-replace (slot 1), preservant bestMoveNotation en actualitzacions de la mateixa clau.
+
+- **Clau Zobrist completa de 64 bits (bigint)**: verificació exacta de col·lisions sense convertir a cadena hex a cada node.
+
+- **Normalització de puntuacions de mat per ply**: els valors |score| >= 18.500 s'ajusten en desar i recuperar perquè la distància de mat sigui sempre correcta a qualsevol profunditat (sense alterar els valors d'ofegat ±500 de C'escacs).
+
+- **Persistència entre torns, envelliment i seguretat**: GameCoordinator manté la mateixa instància amb generation aging entre jugades (es neteja en reiniciar posició/partida o si canvia weightsVersion), i els talls TT s'apliquen només en nodes no-PV (reutilitzant sempre el Hash Move per ordenar).
+
+En les proves (tsx, compilació i lint nets), la cerca inicial amb TT calenta baixa de 379 nodes / 1193 ms a 210 nodes / 398 ms (69 hits, 0 col·lisions), mantenint intactes les puntuacions de mat (19990) i el resultat (I5‐K6). Quan vulguis revisar la resta de la checklist abans d'incorporar-la a /Usual-search-optimizations.md, m'ho indiques.
+
+---
+
+<mark>Vull incorporar també el SEE recursiu complet, però sempre amb una ordenació inicial amb la taula MVV-LVA, i un filtre selectiu, aplicant SEE només si el valor de l'atacant és superior al de la víctima i la víctima es troba defensada.</mark>
+Gemini Helium
+Ran for 1min 47s
+
+S'ha incorporat el **SEE recursiu complet** amb ordenació inicial per la **taula MVV-LVA i filtre selectiu** (src/core/staticExchangeEval.ts), integrat tant a alphaBetaSearch.ts com a quiescenceSearch.ts:
+
+- **Taula MVV-LVA precalculada (MVV_LVA_TABLE, 9×9)**: rang compacte 0..136 sense col·lisions amb la resta de bandes d'ordenació de l'arbre Alfa-Beta (TT: 1.000.000, captures bones/igualades/indefenses: 100.000 + MVV-LVA, promocions: 90.000+, Killers: 80.000 / 75.000, tranquils: 0..50.000, captures perdedores: -100.000+).
+
+- **Filtre selectiu (evaluateSelectiveCaptureSee)**: calcula sempre MVV-LVA primer i només executa el SEE recursiu quan valor(atacant) > valor(víctima) i la casella destí està defensada per l'oponent.
+
+- **SEE recursiu complet (computeFullRecursiveSee)**: aplica i desfà recaptures de l'atacant de menor valor sobre un únic tauler mutable, descobrint automàticament rajos X (J, R, G, V, D, E), gestionant captures en passant / desdenyoses (capturedHex) i impedint recaptures il·legals del Rei sobre caselles defensades. A Quiescence Search ordena per MVV-LVA i poda captures amb SEE < 0 més enllà de qDepth === 0.
+
+Les proves (tsx), la compilació i tsc --noEmit han passat correctament: captures indefenses i P×D ometen SEE, D×P defensat retorna -1500 (separat en més de 1500 cp d'una jugada segura a la cerca), una bateria de rajos X R+R×J vs R retorna +300 (no es degrada com a perdedora) i la posició inicial manté d2 amb 379 nodes, 67 talls i I5‐K6.
+
+---
+
+<mark>Incorporar delta-pruning en la quiescence search en l'ordre habitual: Ordenació->Delta Pruning->Filtre SEE->Exploració recursiva. Tot i això la característica de Delta Pruning s'ha de poder desactivar en dues situacions: Final de partida, quan queden molt poques peces, i també s'ha de desactivar quan s'està en escac.</mark>
+Gemini Helium
+Ran for 51s
+
+S'ha incorporat **Delta Pruning** dins de quiescenceAlphaBeta (src/application/quiescenceSearch.ts) seguint estrictament l'ordre demanat:
+
+1. **Ordenació (orderTacticalCandidatesByMvvLva)**: genera i ordena captures, promocions i escacs (qDepth <= 1) amb la taula MVV-LVA i prioritat de recaptura a focusHex (sense executar encara SEE).
+
+2. **Delta Pruning**: comprova standPat + valor(capturada) + 200 < alpha i poda abans d'executar SEE o explorar recursivament (excloent promocions i escacs per seguretat).
+
+3. **Filtre SEE selectiu (evaluateSelectiveCaptureSee)**: només sobre les captures que superen Delta Pruning, i executant el SEE recursiu complet únicament si atacant > víctima i la víctima està defensada; descarta les perdedores a qDepth > 0.
+
+4. **Exploració recursiva**: expandeix fins a branch moviments supervivents.
+
+**Desactivació automàtica (shouldDisableDeltaPruning)**:
+
+- **En escac (inCheck === true)**: tant stand-pat com Delta Pruning queden desactivats i s'expandeixen les evasions legals.
+
+- **Final de partida amb poques peces**: es desactiva si queden <= 10 peces totals, si algun bàndol té <= 400 cp de material fora de reis/peons/elefants o si endgame >= 0.85. També es pot forçar manualment via enableDeltaPruning al context.
+
+Les proves (tsx), la compilació i tsc --noEmit han passat: en mig joc s'han podat 3 captures abans de cridar SEE (nodes: 1), al final de poques peces deltaPruned: 0 (nodes: 15) i la posició inicial es manté estable (d2, 379 nodes, 67 talls, I5‐K6).
+
+---
+
+<mark>Aplica Late Move Reductions (LMR), però no s'ha de es reduir la profunditat quan: un dels dos bàndols està en escac (és a dir, ni en situació d'escac, ni quan amenacem amb escac). Tampoc si es produeix una captura tàctica bona (SEE >= 0) o una promoció. Tampoc s'ha d'aplicar en un node PV (Principal Variation).</mark>
+Gemini Helium
+Ran for 1min 37s
+
+S'ha implementat Late Move Reductions (LMR) integrat en la cascada de 3 etapes PVS + LMR dins de src/application/alphaBetaSearch.ts:
+
+- **Taula logarítmica precalculada (LMR_TABLE, 64×64)**: floor(0.75 + ln(depth) × ln(moveIndex) / 2.25), amb ajust suau per History (historyScore >= 600 → R - 1) i acotació R ∈ [0, remainingDepth - 2] per no caure mai directament a Quiescence Search.
+
+- **Totes les condicions de seguretat (computeLmrReduction)**: retorna estrictament 0 (sense reducció) en nodes PV (beta - alpha > 1), si remainingDepth < 3 o dins els 3 primers moviments legals, si qualsevol dels dos bàndols està en escac (inCheck || givesCheck), en captures bones/igualades/indefenses (SEE >= 0), en promocions i en moviments Killer. Només les jugades tranquil·les tardanes (o captures perdedores amb SEE < 0) es redueixen.
+
+- **Protecció contra cerca duplicada (R > 0)**: el pas reduït 2a només s'executa si R > 0; si sorprèn alpha, re-cerca a profunditat completa en finestra zero (2b) i, només en nodes PV, en finestra completa (2c).
+
+Totes les proves unitàries, la compilació i tsc --noEmit han passat. En cerca real profunda (maxDepth: 5), LMR ha aplicat 184 reduccions amb només 1 re-cerca (0,5% de sorpreses), confirmant la precisió de l'ordenació actual.
+
+---
+
+<mark>En els moviments killer no han d'incorporar el cas de promocions, però les promocions s'han d'incloure en la quiescence search.</mark>
+Gemini Helium
+Ran for 1min 58s
+
+S'ha afegit un detector unificat isPromotionMove que reconeix els tres tipus de promoció de C'escacs (promotion, awaitingPromotion i isDelayedPromotion), ja que les promocions generades pel motor sovint arriben amb awaitingPromotion: true sense el camp promotion. Amb això, cap promoció no es guarda ni s'empra com a moviment killer, ni entra a la history heuristic, ni es redueix amb LMR.
+
+Paral·lelament, la quiescence search ara s'activa explícitament davant qualsevol promoció a l'horitzó (needsQuiescenceResolution), incorpora totes les promocions en l'ordenació tàctica inicial (orderTacticalCandidatesByMvvLva) i evita descartar-les mitjançant delta pruning. Tot s'ha verificat amb proves unitàries i reals (incloent-hi promocions pendents generades pel motor a F26 i la cerca inicial a profunditat 2), i tant la compilació com el linting (tsc --noEmit) han passat sense errors.
+
+---
+
+<mark>S'ha d'incorporar també la poda de moviments nuls, sempre que: 1) No estem en escac 2) No ens trobem al final de la partida (amb poques peces en l'hexcaquer). En aquestes dues posicions es produeix sovint una situació de Zugzwang, i no s'ha d'aplicar la poda de moviment nul. Tampoc s'han d'aplicar dos moviments nul consecutius, que deixa la situació inalterada, i no s'ha d'aplicar en els nodes PV, quan es vol el valor exàcte de la posició, no només una quota inferior (beta).</mark>
+<mark>La poda de moviment nul es prendrà en consideració quan, a més de no ser un dels casos esmentats, l'avaluació estàtica prèvia ja és igual o superior a beta (amb un petit marge), perquè en cas contrari és molt improbable que un moviment nul produexi un tall.</mark>
+Gemini Helium
+Ran for 4min 36s
+
+S'ha incorporat la poda de moviments nuls (Null Move Pruning, NMP) a la cerca Alfa-Beta amb applyNullMove (que inverteix el torn, neteja enPassantField a '-' perquè es reflecteixi correctament al hash Zobrist i descarta lastMove), isNmpEndgameZugzwang i computeNullMoveReduction. La poda només s'executa a partir de profunditat restant 3 (R = 2, o R = 3 des de profunditat 6) i s'omet estrictament si s'està en escac, en un final amb poques peces o material reduït (<= 12 peces totals, <= 400 cp sense peons/alabarders per al bàndol que mou o sense peces del rival), en nodes PV, si ja hi ha un moviment nul consecutiu, si hi ha una promoció diferida forçada, prop d'un mat (|beta| >= MATE_BOUND) o si l'avaluació estàtica no supera beta + 60 cp.
+
+Quan el moviment nul produeix un tall (nullScore >= beta), es retorna beta (fail-hard) per evitar propagar puntuacions de mat no verificades i s'assegura una profunditat mínima d'1 ply (Math.max(1, ...)) perquè el rival pugui refutar peces penjades. Totes les comprovacions unitàries i les proves reals (incloent-hi 19 intents i 11 talls reals a profunditat 4 en mig joc, 0 intents en final, compilació i tsc --noEmit) han passat sense errors.
+
+---
+
+<mark>Aplica també IIR, però ves amb compte: cal tenir-ho en compte a les Late Move Reductions (LMR) perquè les jugades tardanes d'aquest mateix node no pateixin una doble reducció excessiva.</mark>
+ Gemini Helium
+Ran for 1min 51s
+
+S'ha incorporat IIR (Internal Iterative Reductions) a negamaxAlphaBeta mitjançant shouldApplyIir: s'aplica una reducció d'1 ply (effectiveDepth = remainingDepth - 1) just després de NMP quan falta moviment de la taula de transposició (!ttEntry?.bestMoveNotation) en nodes no-PV a partir de profunditat 4 (i en nodes PV només a partir de profunditat 6), evitant-ho sempre en escac o en promocions diferides forçades. Tant les cerques filles com la history heuristic i l'emmagatzematge a la TT utilitzen effectiveDepth per no falsejar la profunditat real explorada.
+
+Per evitar una doble reducció excessiva en les jugades tardanes del mateix node, computeLmrReduction rep ara iirApplied i descompta 1 ply de la reducció LMR (per exemple, un node a profunditat 4 ja reduït a 3 per IIR passa de LMR = 1 a 0, i un node a profunditat 6 reduït a 5 passa de LMR = 2 a 1), mantenint sempre el límit inferior perquè no caigui directament a quiescence. Les proves unitàries i reals (a profunditat 7 amb evicció de TT: 127 reduccions IIR i 244 jugades tardanes amb LMR amortit), la compilació i el linting (tsc --noEmit) han passat sense errors.
+
+---
+
+<mark>En la situació actual de l'algorisme, penses que aplicar Countermove Heuristic serà un benefici?</mark>
+Gemini Helium
+Ran for 10s
+
+**Sí, però amb un benefici modest en l'estat actual del prototip en TypeScript**; on realment marca la diferència és en cerques profundes (per exemple, en el futur motor C++/CUDA).
+
+### Per què el guany ara és limitat
+
+- **Profunditat efectiva baixa**: amb un tauler de 169 hexàgons i ~60 jugades legals per torn, el prototip TS sol moure's entre profunditat 2 i 4 en obertura/mig joc. A aquestes profunditats hi ha poca reutilització del patró «si el rival fa X, la meva refutació tranquil·la és Y» en comparació amb profunditats 8–14.
+
+- **Tècniques principals ja cobertes**: ara mateix ja tens TT, captures amb MVV-LVA + SEE selectiu, promocions, killers (2 ranures per ply) i l'avaluació ràpida incremental O(1). La majoria de talls en aquest prototip ja surten d'aquestes bandes.
+
+### Quan sí que aporta valor (i per què igualment és segura)
+
+- **Complementa els killers**: a diferència dels killers (indexats per ply), el countermove s'indexa pel moviment anterior del rival ([color+peça][destí], només 18 × 169 = 3.042 entrades), així que sobreviu a transposicions i a respostes diferents del rival.
+
+- **Cost pràcticament zero i encaix net**: a alphaBetaSearch.ts ja arriba lastMove: Move | null (i queda a null just després d'un moviment nul), així que es podria posar en una banda pròpia (70_000, just sota els killers), excloent captures i promocions i sense tocar la lògica d'escac ni de LMR/IIR.
+
+### Què et donaria més retorn ara mateix
+
+Si busques la millor relació esforç/guany en el prototip TS actual, abans (o juntament amb) Countermove rendiria més completar la history heuristic: ara mateix només suma punts positius quan hi ha tall beta i crea un Map<string, number> nou a cada cerca. Afegir-hi penalització (malus) a les jugades tranquil·les que no tallen i envelliment (aging) afinaria molt més la banda 0..50_000 i les reduccions de LMR.
+
+Si vols, puc implementar primer la millora de history heuristic, o bé afegir Countermove directament (és un canvi petit i segur) o totes dues coses.
+
+---
+
+<mark>millora la history heuristic, si us plau.</mark>
+ Gemini Helium
+Ran for 1min 8s
+
+S'ha substituït el Map<string, number> anterior per una nova classe HistoryTable (/src/application/historyTable.ts) basada en un Int32Array dens de 2 × 9 × 169 = 3.042 entrades ([color][peça][destí], ~12 KB, sense assignació de cadenes). Incorpora actualitzacions simètriques amb gravetat dins [-4096, +4096]: suma bonificació (d² × 32, limitada a 1200) a les jugades tranquil·les (sense captures ni promocions) que provoquen tall beta, aplica malus equivalent a les jugades tranquil·les prèvies del mateix node que han fallat, i envelleix els valors (>> 1) en reutilitzar la taula entre torns (netejant-la en carregar o reiniciar partida a useCases.ts).
+
+També s'ha ajustat computeLmrReduction perquè les jugades tranquil·les amb bon historial (>= 800) redueixin 1 ply menys i les que acumulen mal historial (<= -1200) en redueixin 1 més, mantenint sempre la compensació per IIR (iirApplied). Les proves unitàries i reals (on la taula ha registrat 61 bonus i 95 malus, baixant de 380 a 320 nodes en la segona passada només amb historial envellit), la compilació i el linting (tsc --noEmit) han passat sense errors.
+
+---
+
+<mark>Torna a generar la checklist, i afegeix-la al final de fitxer "@/Usual-search-optimizations.md". No oblidis incloure el comentari referent a les "countermove heuristic"</mark>
+Gemini Helium
+Ran for 37s
+
+S'ha generat i afegit la check-list actualitzada al final de /Usual-search-optimizations.md amb les 25 tècniques documentades i el seu estat real al prototip (17 incorporades i 8 pendents). També s'hi ha inclòs explícitament el comentari sobre l'heurística Countermove (benefici modest a curt termini en TypeScript per les profunditats típiques 2–4, molt més rendible en el futur motor profund C++/CUDA, i fàcil d'afegir a la banda 70.000 aprofitant lastMove).
+
+<mark>I saw in the prototipe how situations where moving pieces are threatened but the best move resolution do not take that into account. Can you check which is the problem?</mark>
+Gemini Helium
+Ran for 1min 24s
+
+I reproduced the issue and found 4 concrete problems causing threatened pieces to be missed or badly mis-scored during best-move resolution:
+
+### 1. needsQuiescenceResolution only checks move.to (main bug)
+
+In src/application/quiescenceSearch.ts (lines 166–183), Quiescence Search is only triggered for the square the moved piece lands on (move.to), checks, promotions, and defended captures. It completely misses:
+
+- **Already-threatened pieces ignored when another piece moves** (e.g., White's Queen D is hanging to a Black Rook, and White moves a Pawn or King to a safe square).
+
+- **Discovered / unblocked attacks** (e.g., moving a blocking Pawn F14-F16 unmasks a Black Rook attack on White's Queen F10, yet F16 itself is safe).
+
+- **Overloaded / removed defenders** (moving the sole defender of another attacked friendly piece).
+
+Live reproduction results from the prototype:
+
+- Ignoring a hanging Queen by moving a Pawn: triggersQ: false, returned +664 cp, true Q-search score -660 cp (1,324 cp error).
+
+- Ignoring a hanging Wyvern (V) by moving the King: triggersQ: false, returned +34 cp, true Q-search score -1419 cp (1,453 cp error).
+
+- Unblocking a Rook attack onto the Queen (F14-F16): uncoverTriggersQ: false.
+
+### 2. Equal-value attacks & illegal King "defenses" skip Quiescence Search
+
+In needsQuiescenceResolution (src/application/quiescenceSearch.ts, lines 180–182):
+
+- isHexAttackedBy(nextState, move.to, move.piece.color) treats the King as a valid defender even when it cannot legally recapture onto a defended hex.
+
+- It only triggers Q-search if lowestAttacker < movedPiece. So moving a Queen onto a square attacked by a Queen + Rook and "defended" only by the King gives f14DefendedByW: true and 1600 < 1600 → triggersQ: false (static score -1137 cp vs true Q-search -3163 cp).
+
+- Similarly, isHexAttackedBy does not include active en passant (@/@@) or scornful pawn captures.
+
+### 3. Static threat penalty only deducts ~30% of the hanging piece
+
+In src/core/heuristicFeatures.ts (lines 858–862) and src/adapters/cpuEvaluatorAdapter.ts (line 28), evaluateThreatPenaltyForSide computes valX / 10 multiplied by threatPenaltyWeight = 3. An undefended hanging Queen (1600 cp) only gets a -480 cp penalty, so whenever Q-search is skipped by bugs #1 or #2, leaving the piece hanging looks far better than it really is.
+
+### 4. PVS root fail-lows display stale depth-1 scores
+
+In src/application/alphaBetaSearch.ts (lines 956–960), when a non-first root move fails low at depth ≥ 2, the search keeps Math.min(prev, alpha - 1) instead of updating to the new depth's lower bound (probeScore). So in our test, KF6-G7 (which loses the Queen at depth 2) kept showing its stale depth-1 score of +625 cp as the #2 move.
+
+(Note: when a piece moves directly onto an undefended attacked square with no other complications, Q-search does trigger properly — e.g. DD12-F14 into a Rook returned -1380 cp.)
+
+I haven't modified any code yet—if you'd like, I can fix these (starting with needsQuiescenceResolution checking any threatened/hanging friendly piece for the side to move after the move, legal-defense check excluding illegal King recaptures, and optional en passant/scornful threat detection, plus updating root fail-low display scores).
+
+---
+
+<mark>Please, fix that</mark>
+Gemini Helium
+Ran for 1min 31s
+
+I fixed the threat-resolution blind spots in Quiescence Search and root PVS scoring while keeping the calibrated CUDA-parity heuristic weights intact:
+
+- **Full threatened-piece detection & focus targeting (src/application/quiescenceSearch.ts)**: Added findCriticalThreatHex, isOnlyKingDefendingHex, and getQuiescenceResolutionTarget so Quiescence Search now triggers not only when move.to is attacked, but also when a move ignores an already-hanging friendly piece, uncovers a discovered attack, removes a defender, relies on an illegal King-only defense, or leaves an en passant/scornful capture threat. The highest-value threatened piece is passed as focusHex so Quiescence Search resolves that threat first.
+
+- **Tighter root PVS fail-low bounds (src/application/alphaBetaSearch.ts)**: Horizon leaves now pass qTarget.focusHex into quiescenceAlphaBeta, and root PVS fail-lows now clamp to Math.min(prev, probeScore, alpha - 1) so newly discovered blunders cannot stay masked behind stale depth-1 scores.
+
+Verified with targeted reproduction tests (ignored hanging Queen shifted from +664 to -813, ignored hanging Wyvern from +34 to -1419, discovered attack NF14-D18 and King-only defense DD12-F14 both trigger Q-search with accurate focusHex, and opening depth-2 completes in 380 nodes / 1357ms), plus passing build and tsc --noEmit.
+
+---
