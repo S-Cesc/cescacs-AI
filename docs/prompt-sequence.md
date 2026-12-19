@@ -713,7 +713,7 @@ L'anomalia es devia principalment a un biaix de paritat de torn en el càlcul de
 
 Això ja ha quedat corregit: la mobilitat ara s'avalua de forma simètrica (blanques - negres) tant a la CPU com al nucli CUDA SoA v2, cada moviment tàctic té el seu propi pressupost independent a la Quiescence Search perquè cap recaptura immediata quedi tallada, i els moviments que deixen una peça indefensa en un hexàgon atacat també passen per resolució tàctica.
 
-<mark>La búsqueda en profunditat de Quiescence s'ha de produir no només per les captures, també, i sobretot, en cas d'escac (amenaça al rei). Es fa així?</mark>Gemini 4 Hydrogen
+<mark>La búsqueda en profunditat de Quiescence s'ha de produir no només per les captures, també, i sobretot, en cas d'escac (amenaça al rei). Es fa així?</mark> Gemini 4 Hydrogen
 Ran for 2min 8s
 
 Fins ara **no es feia així**: la Quiescence Search només s'activava per captures defensades o moviments que deixaven una peça indefensa sota atac, sense estendre els escacs ni prohibir el stand-pat quan el rei estava amenaçat.
@@ -726,7 +726,7 @@ Ho acabem d'actualitzar perquè els escacs tinguin prioritat completa dins la ce
 
 - **Escacs dins l'arbre tàctic**: els primers nivells de la cerca també exploren jugades d'escac directe o a la descoberta juntament amb les recaptures i promocions.
 
-<mark>Ha quedat documentada la Quiescence Search?</mark>Gemini 4 Hydrogen
+<mark>Ha quedat documentada la Quiescence Search?</mark> Gemini 4 Hydrogen
 Ran for 22s
 
 Sí, la **Quiescence Search** (incloent-hi l'activació per escacs, la prohibició de stand-pat amb el rei en escac, l'extensió d'escac, les captures defensades, els moviments sense defensa sota atac i el pressupost per jugada) ha quedat documentada a docs/heuristics-and-learning.md (secció 3.4) i resumida a context.md i README.md.
