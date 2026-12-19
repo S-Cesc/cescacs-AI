@@ -1125,3 +1125,11 @@ I fixed the threat-resolution blind spots in Quiescence Search and root PVS scor
 Verified with targeted reproduction tests (ignored hanging Queen shifted from +664 to -813, ignored hanging Wyvern from +34 to -1419, discovered attack NF14-D18 and King-only defense DD12-F14 both trigger Q-search with accurate focusHex, and opening depth-2 completes in 380 nodes / 1357ms), plus passing build and tsc --noEmit.
 
 ---
+
+<mark>There are two files not documented: The "@/Usual-search-optimizations.md" and the other is the full history of prompts used to guide the construction of this software, contained in the file "@/docs/prompt-sequence.md". Please, add knowledge about those files in the README</mark>
+
+Gemini Helium
+Ran for 22s
+
+I have added both Usual-search-optimizations.md (at the repository root, noting the search optimization reference and prototype implementation checklist) and docs/prompt-sequence.md (noting the full history of prompts used to build the software) to the Architecture & Documentation tree in README.md.
+
