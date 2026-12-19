@@ -1,0 +1,681 @@
+<mark>`Describe the clean architecture for an hexagonal chess game (C'escacs) with a board for human interaction (input of new moves, visualitzation, available moves and so on), which also allows text input for new moves and also for initial position setup, but also has a network interaction for communicating the moves between both gamers. One piece of code will be the evaluation for the next best moves, which will be partially build using GPU nVidia Cuda for maximum performance`</mark>
+Gemini 4 Hydrogen
+Ran for 27s
+Worked for 27s
+
+A **Clean Architecture** (with **Ports & Adapters**) fits **C'escacs** particularly well because you have multiple input/output channels (hex board GUI, text CLI/setup parser, multiplayer networking) and a specialized hardware backend (**NVIDIA CUDA**). By enforcing the **Dependency Rule**—all source dependencies point inward toward pure game rules—you can test the chess logic in milliseconds without a GPU, swap network transports, and keep the GUI and text parser strictly synchronized.
+#### High-Level Architecture Overview
+Text
+```
++-------------------------------------------------------------------------+
+| LAYER 4: FRAMEWORKS & DRIVERS                                           |
+|  [Hex Canvas/UI]  [Text Box / CLI]  [WebSocket/WebRTC]  [NVIDIA CUDA]   |
++--------+-----------------+------------------+-----------------+---------+
+         |                 |                  |                 |
+         v                 v                  v                 v
++--------+-----------------+------------------+-----------------+---------+
+| LAYER 3: INTERFACE ADAPTERS                                             |
+|  [BoardController] [TextParserCtrl] [NetworkGateway]  [CudaBridge(FFI)] |
+|  [BoardPresenter]  [NotationDTOs]   [WireSerializer]  [PinnedBuffers]   |
++--------+-----------------+------------------+-----------------+---------+
+         |                 |                  |                 ^
+         |                 |                  |                 | (implements)
+         v                 v                  v                 |
++--------+-----------------+------------------+-----------------+---------+
+| LAYER 2: APPLICATION BUSINESS RULES (Use Cases & Ports)                 |
+|  Use Cases: SubmitMove, LoadSetupPosition, QueryLegalMoves,             |
+|             ReceiveOpponentMove, FindBestMoves                          |
+|  Ports:     <<IPresenter>>, <<INetworkTransport>>, <<IBatchEvaluator>>  |
++------------------------------------+------------------------------------+
+                                     |
+                                     v
++------------------------------------+------------------------------------+
+| LAYER 1: DOMAIN (Enterprise Business Rules - Zero External Deps)        |
+|  [HexCoords (q,r,s)]  [GameState]  [RuleEngine / MoveGen]               |
+|  [C'escacs Notation Codec]  [Bitboard / Compact Board Representation]   |
++-------------------------------------------------------------------------+
+```
+### Layer-by-Layer Breakdown
+#### 1. Domain Layer (Core Rules — Pure, Zero Dependencies)
+
+Contains everything that defines C'escacs regardless of UI, network, or hardware:
+
+  - **Hexagonal Coordinate System**: Immutable value objects using **Cube/Axial coordinates** (q, r, s) where, enabling distance, direction vectors (6 orthogonal hex edges, 6 diagonal hex axes), and boundary checks.
+
+    - **Core Entities**:
+
+        GameState: Immutable (or copy-on-write) snapshot holding piece placements, side to move, turn counter, capture/promotion flags, and move history.
+
+        Move: Origin hex, destination hex, piece type, promotion/special action flags.
+
+    - **Rule Engine & Move Generator**:
+
+        Computes legal moves for any selected hex, enforces check/pin rules, and detects checkmate, stalemate, or repetition.
+
+        Designed around a compact, cache-friendly board layout (e.g., packed uint64_t bitboards or flat byte arrays indexed by axial lookup table) so it can be shared or mirrored cleanly with the C++/CUDA layer.
+
+    - **Text Notation Codec**:
+
+        - **Move Parser/Formatter**: Converts text moves (e.g., algebraic/coordinate notation) into Move objects and back.
+
+        - **Position Setup Codec**: A FEN-like text format tailored to C'escacs that parses/serializes full board state, active player, and special flags into a validated GameState.
+
+#### 2. Application Layer (Use Cases & Ports)
+
+Orchestrates user actions, networking, and AI evaluation without knowing how any of them are implemented:
+
+   - **Use Cases**:
+
+     - QueryAvailableMoves(hex): Calls the Domain RuleEngine and pushes legal target hexes to the UI presenter.
+
+     - SubmitLocalMove(moveInput): Accepts a move from either the board UI or text input, validates legality, updates GameState, updates the presenter, and dispatches the move through INetworkTransport.
+
+     - SetupPositionFromText(setupString): Parses and validates an initial position string (e.g., verifying legal piece placement and kings), resets GameState, syncs the board view, and optionally broadcasts a ResetPosition message over the network.
+
+     - ApplyRemoteMove(moveDto): Validates an incoming network move through the exact same RuleEngine (never trusting remote state blindly), updates GameState, and refreshes the UI.
+
+     - EvaluateBestMoves(depthOrBudget): Runs the search coordinator using IBatchEvaluator and returns ranked candidate moves + evaluation scores.
+
+  - **Ports (Interfaces owned by this layer)**:
+
+    - IGamePresenter: Receives immutable ViewModels (BoardViewModel, MoveLog, ValidationError).
+
+    - INetworkTransport: sendMove(), sendPositionSetup(), onMessageReceived().
+
+    - ISearchEngine / IBatchEvaluator: Abstracts move evaluation so the Application layer works identically with a CPU mock evaluator or the CUDA GPU engine.
+
+#### 3. Interface Adapters Layer
+
+Translates between external formats and Domain/Application types:
+
+  - **GUI Input & Presentation**:
+
+    - BoardController: Converts screen pixel clicks/drags into axial hex coordinates (pixelToHex), forwarding selections to QueryAvailableMoves and drops to SubmitLocalMove.
+
+    - BoardPresenter: Maps GameState + legal destinations into a UI-ready BoardViewModel (hex coordinates, piece IDs, highlighted legal moves, last-move trail, check indicator, and live text notation).
+
+  - **Text Input Adapter**:
+
+    - TextCommandController: Routes typed move commands to SubmitLocalMove and setup strings to SetupPositionFromText, surfacing parse/legality errors cleanly.
+
+  - **Network Gateway (NetworkAdapter)**:
+
+    - Serializes domain Move and SetupPosition commands into compact wire DTOs (JSON or Protobuf), handles sequence numbers/acknowledgments to prevent out-of-order moves, and triggers ApplyRemoteMove on receipt.
+
+  - **CUDA Engine Bridge (CudaEvaluatorAdapter)**:
+
+    - Implements IBatchEvaluator (or ISearchEngine).
+
+    - Packs batches of GameState positions into flat **Structure-of-Arrays (SoA)** host buffers (pinned memory) across an FFI/IPC boundary (e.g., C++ extern "C" / pybind11 / Node N-API / local gRPC), launches GPU evaluation, and unpacks scores back into domain results.
+
+#### 4. Frameworks & Drivers Layer (External Details)
+
+    - **Board UI & Text Console**: Web (Canvas/SVG/WebGL) or desktop renderer + text inputs for moves and setup strings. Has zero game logic.
+
+    - **Networking Transport**: WebSockets (with an authoritative relay/room server) or WebRTC data channels for peer-to-peer move exchange.
+
+    - **Move Evaluation Engine (Hybrid CPU + NVIDIA CUDA)**:
+
+        - **Why Hybrid (CPU Search + CUDA Evaluation)?** Tree search (Alpha-Beta pruning or MCTS selection, transposition tables, move ordering) has heavy branching and irregular memory access—this belongs on the **CPU**. **CUDA** excels at massive data parallelism with uniform execution.
+
+        - **CUDA Responsibilities**:
+
+            - **Batched Leaf Evaluation**: Accumulate leaf/frontier positions (e.g., 256–4,096 boards) from the CPU search (via Batched MCTS or parallel root/PV splits) and evaluate them simultaneously in a CUDA kernel—either an NNUE / MLP neural evaluator (using Tensor Cores / cublas / custom tiled GEMM) or a parallel C'escacs heuristic + piece-mobility kernel (1 warp/block per board).
+
+            - **Memory & Latency Optimization**: Use **pinned host memory** (cudaMallocHost), double-buffered **CUDA streams** (cudaStream_t) to overlap Host-to-Device copies with kernel execution, and **SoA layout** for coalesced GPU memory reads.
+
+        - **CPU Fallback**: Because CUDA is behind IBatchEvaluator, you can swap in a pure CPU evaluator for unit tests, CI pipelines, or machines without an NVIDIA GPU.
+
+#### How the Four Requirements Flow Through the Architecture
+
+    1. **Human Board Interaction**: Click hex BoardController QueryAvailableMoves BoardPresenter highlights legal hexes. Click destination SubmitLocalMove updates GameState, UI, text move history, and sends over INetworkTransport.
+
+    2. **Text Input (Moves & Setup)**:
+
+        - New move text: TextCommandController SubmitLocalMove (exact same path as clicking the board).
+        - Initial setup text: TextCommandController SetupPositionFromText Domain codec validates board string resets GameState syncs UI & opponent.
+
+    3. **Two-Player Network Sync**: Incoming packet NetworkAdapter ApplyRemoteMove validated by RuleEngine updates GameState and BoardPresenter.
+
+    4. **Next-Best-Move Evaluation**: FindBestMoves CPU Search Coordinator expands tree sends batches of positions through IBatchEvaluator CudaEvaluatorAdapter executes GPU kernels returns best move(s) + scores to BoardPresenter (e.g., evaluation bar & suggested arrows).
+
+#### Recommended Module Layout
+Text
+```
+cescacs/
+├── core/                  # Layer 1 (Pure C++/Rust/TS - zero dependencies)
+│   ├── hex_coords.*       # Axial/Cube math, directions, board bounds
+│   ├── game_state.*       # Compact board state & move representation
+│   ├── rule_engine.*      # C'escacs legal move gen, check/mate detection
+│   └── notation.*         # Text move & initial position setup parser/serializer
+├── application/           # Layer 2 (Use cases + Port interfaces)
+│   ├── ports/             # IPresenter, INetworkTransport, IBatchEvaluator
+│   └── use_cases/         # SubmitMove, SetupPosition, QueryMoves, FindBestMoves
+├── adapters/              # Layer 3 (Controllers, Presenters, Gateways)
+│   ├── ui_adapter.*       # Pixel<->Hex controller & BoardViewModel presenter
+│   ├── text_adapter.*     # Move/Setup CLI controller
+│   ├── network_adapter.*  # Wire DTOs, sequencing, sync
+│   └── cuda_adapter.*     # SoA marshaling & FFI/IPC bridge to GPU engine
+└── infrastructure/        # Layer 4 (Concrete drivers)
+    ├── frontend/          # Hex board renderer + text input widgets
+    ├── network/           # WebSocket / WebRTC transport
+    └── engine_cuda/       # CPU MCTS/Alpha-Beta + .cu CUDA evaluation kernels
+```
+<mark>`Where do I describe the heuristics? How does the system could learn for improving the heuristics?`</mark>
+Gemini 4 Hydrogen
+Ran for 18s
+Worked for 17s
+
+In Clean Architecture, heuristics are not game rules—they are an interchangeable evaluation strategy that sits outside the Domain core and is parameterized by external data so it can be tuned or learned without touching the rules of C'escacs.
+1. Where to Describe the Heuristics
+
+Split heuristics into three clean parts across your layers:
+
+    Feature Semantics (Domain / Engine Boundary — core/ or engine_shared/)
+
+        What lives here: Pure definitions of what can be measured on a C'escacs board—e.g., piece material IDs, axial distance to the center hex, hex-ring zones, king-zone attackers, piece mobility counts, or pawn/structure flags.
+
+        Why: Both the CPU reference evaluator and the CUDA kernel must agree on the exact feature layout (and RuleEngine stays completely unaware of scores).
+
+    Evaluation Port & Weight Schema (Application Layer — application/ports/)
+
+        What lives here: The IBatchEvaluator interface and an externalized EvaluatorParameters / WeightsArtifact contract (e.g., material vector, hex piece-square tables, mobility weights, or neural network layer weights + a version/hash).
+
+        Why: Never hardcode magic numbers inside your .cu kernels or search code. Treating weights as injected data lets you swap, A/B test, or update learned heuristics with zero code changes.
+
+    Scoring Implementation (Adapters & Infrastructure — adapters/ + infrastructure/engine_cuda/)
+
+        CPU Reference Evaluator (adapters/cpu_evaluator): Reads the same weights file and computes exact scores on CPU. Used for unit tests and parity checks against the GPU.
+
+        CUDA Kernel Evaluator (infrastructure/engine_cuda/): Loads the weights into GPU constant/global memory (__constant__ or read-only __ldg cache) and runs the parallel scoring kernel (or NNUE/MLP forward pass) across thousands of board states simultaneously.
+
+Text
+
+[Weights Artifact (JSON / Binary / .onnx)]  <-- Updated by Learning Pipeline
+                 |
+                 v  (injected at startup)
+  [Application Port: IBatchEvaluator]
+        /                    \
+       v                      v
+[CPU Reference Evaluator]   [CUDA Kernel Evaluator]
+  (unit tests & parity)       (production search)
+
+2. How the System Can Learn to Improve Its Heuristics
+
+Because your core/ and application/ layers have no UI or network dependencies, you can attach an offline Learning & Self-Play Pipeline as just another Driver in Layer 4. There are three practical stages, ordered from simplest to strongest:
+Stage A: Texel Tuning (Best for Handcrafted Heuristics)
+
+If your heuristics are a weighted sum of C'escacs concepts (
+
+        
+
+      
+
+):
+
+    Generate Training Positions: Run headless self-play games between two instances of your engine (starting from randomized opening strings fed into your initial-position text parser to ensure board diversity).
+
+    Label Data: Record quiet positions (non-tactical/non-capture states) alongside the final game outcome
+
+            
+
+          
+
+    .
+
+    Optimize Weights: Minimize the error between the predicted win probability
+
+            
+
+          
+
+    and
+
+            
+
+          
+
+    using gradient descent (Adam / L-BFGS) in Python or C++.
+
+    Export: Write the tuned vector
+
+            
+
+          
+
+    back to your WeightsArtifact file and hot-load it into the CUDA evaluator.
+
+Stage B: TD-Leaf(
+
+        
+
+      
+
+) / Search-Guided Learning
+
+Instead of waiting only for the end of the game:
+
+    Compare the static heuristic at the root with the deeper minimax/MCTS evaluation of the principal variation leaf.
+
+    Nudge weights so shallow evaluations better predict what deep search discovers—especially valuable in C'escacs, where the larger hexagonal board makes deep search expensive and good shallow heuristics pay huge dividends.
+
+Stage C: NNUE or Neural Value/Policy Network (Best with CUDA)
+
+Once your self-play pipeline is generating tens of thousands of games:
+
+    Replace (or blend) manual heuristics with a compact NNUE (Efficiently Updatable Neural Network) or small MLP/ResNet taking (piece_type, color, axial_hex_id) sparse inputs.
+
+    Train on GPU: Train the network in PyTorch/JAX on the self-play replay buffer (outcome + search score targets).
+
+    Deploy to CUDA: Export quantized (int8/fp16) weights into engine_cuda/, where CUDA Tensor Cores or warp-level matrix multiplies evaluate massive batches of leaf positions in microseconds.
+
+3. Closing the Loop Safely (Continuous Evaluation Gate)
+
+To ensure learned updates actually make the engine stronger—not overfit—add a Headless Arena Runner (another Layer 4 driver reusing core/ + application/):
+
+    Self-Play Worker generates games
+
+            
+
+          
+
+    stores (position_text, search_score, game_result) in a replay dataset.
+
+    Trainer produces weights_candidate.bin.
+
+    Arena Gate (SPRT): Plays weights_candidate.bin against weights_current.bin across hundreds of balanced initial positions (using your text setup loader) with swapped colors.
+
+    Promote: Only replace weights_current.bin if the candidate passes a statistical Elo gain threshold (Sequential Probability Ratio Test), tagging each artifact with a version hash so online matches and analysis remain reproducible.
+
+My machine has two CPUs (Xeon), and a lot of RAM (256Mb) Can I take some profit of that facts?
+Gemini 4 Hydrogen
+Ran for 12s
+Worked for 12s
+
+Assuming you mean 256 GB of RAM (typical for a dual-socket Xeon server—if it were literally 256 MB, you'd need to keep tables very small, around 64–128 MB), that combination of two Xeon CPUs + 256 GB RAM + NVIDIA CUDA is an ideal match for a hexagonal chess engine like C'escacs, which has a much higher branching factor than standard 8×8 chess.
+
+All of these optimizations plug cleanly into Layer 4 (infrastructure/) behind your existing ISearchEngine and IBatchEvaluator ports—your core/ rules and application/ use cases do not change at all.
+1. Profiting from Dual Xeon CPUs
+
+    Parallel Tree Search (Lazy SMP or Tree-Parallel MCTS)
+
+        Tree traversal, legal move generation, and alpha-beta pruning/MCTS selection are branch-heavy tasks that suit Xeon cores far better than a GPU.
+
+        Run worker threads across your Xeon cores searching in parallel, while funnelling leaf positions into a lock-free batch queue consumed by 1–2 dedicated GPU feeder threads that invoke your CUDA IBatchEvaluator.
+
+    NUMA & PCIe Locality (Critical on Dual-Socket Xeon)
+
+        Dual-socket Xeons split RAM across two NUMA nodes, and your NVIDIA GPU is physically wired to the PCIe lanes of only one CPU socket.
+
+        Pin your GPU batching thread and cudaMallocHost pinned buffers to the NUMA node attached to the GPU (numactl / lstopo) so batches don't cross the inter-socket UPI/QPI link.
+
+        On the other socket, run headless self-play / arena workers or background pondering so both CPUs stay saturated without fighting over GPU PCIe bandwidth.
+
+    Concurrent Self-Play + Learning
+
+        Dedicate a subset of cores to generating hundreds of concurrent self-play games (via your headless driver) while the GPU evaluates batched positions from all workers simultaneously.
+
+2. Profiting from 256 GB RAM
+
+    Massive Transposition Table (32 GB – 128 GB)
+
+        Because C'escacs has more hexes and a larger search tree, you re-encounter transpositions constantly.
+
+        Allocate a lockless Zobrist-hashed Transposition Table of tens of gigabytes in RAM. Every cache hit avoids both a subtree search and a round-trip to the GPU.
+
+        Back the table with Linux HugePages (2 MB / 1 GB) so random lookups across 64+ GB don't stall on CPU TLB misses.
+
+    In-Memory Endgame Tablebases & Opening Cache
+
+        Precompute retrograde Endgame Tablebases (for low piece counts on the hex board) and keep them resident in RAM for instant, exact win/draw/loss lookups—giving the engine perfect endgame play and cleaner training labels.
+
+        Keep an extensive Opening Book / pre-evaluated position cache entirely in memory.
+
+    Zero-Disk Replay Buffer for Learning
+
+        When training NNUE/neural heuristics or running Texel tuning, hold tens of millions of self-play positions directly in RAM (or a memory-mapped ring buffer). Random mini-batch sampling for GPU training happens at memory speed with zero SSD/disk bottleneck.
+
+    Pinned CPU↔GPU Staging Buffers
+
+        Pre-allocate generous page-locked (cudaMallocHost) ring buffers so multiple CPU search threads can pack future evaluation batches while the GPU is still computing the current stream.
+
+Where This Lives in Your Clean Architecture
+
+    application/ports/: Keep IBatchEvaluator and add an optional ITranspositionTable / ITablebasePort.
+
+    infrastructure/search_cpu/: NUMA-aware thread pool, Lazy SMP / MCTS workers, and the HugePage-backed Transposition Table.
+
+    infrastructure/engine_cuda/: NUMA-pinned batch collector, double-buffered CUDA streams, and GPU evaluation kernels.
+
+    infrastructure/learning/: In-memory replay buffer + parallel self-play arena workers.
+
+Presenter and board UI are the same artifact in this architecture?
+Gemini 4 Hydrogen
+Ran for 6s
+Worked for 6s
+
+No—they are two separate artifacts in different layers. Keeping them apart is one of the main ways Clean Architecture keeps your UI thin and testable.
+1. BoardPresenter (Layer 3: Interface Adapters)
+
+    What it is: Pure, framework-agnostic code (no React, Canvas, DOM, Qt, or WebGL imports).
+
+    What it does: Implements the Application layer's output port (IGamePresenter). It translates Domain/Application outputs (GameState, legal destinations, evaluation scores, validation errors) into a plain, render-ready BoardViewModel—for example:
+
+        List of occupied hexes ((q, r), piece ID, side)
+
+        Highlighted legal target hexes and last-move hexes
+
+        Formatted text move log & current setup string
+
+        Evaluation score / best-move arrow data
+
+        Human-readable error/status strings (e.g., "King is in check")
+
+    Why separate it: You can unit-test every highlight, check warning, and notation string in milliseconds without launching a window or browser.
+
+2. BoardUI (Layer 4: Frameworks & Drivers)
+
+    What it is: Your concrete rendering & input technology (HTML5 Canvas, SVG, WebGL, React, Qt, etc.).
+
+    What it does:
+
+        Renders the BoardViewModel blindly (converts axial (q, r) to screen pixels (x, y), draws hexagons, piece sprites, highlights, and text boxes).
+
+        Captures raw input (mouse clicks at (x, y), drag-and-drop, typed move/setup text) and forwards it to BoardController / TextCommandController.
+
+    What it does NOT do: It never checks chess rules, never parses notation, and never inspects raw GameState internals.
+
+Flow Summary
+Text
+
+[Use Case] --(Domain Result)--> [BoardPresenter (Layer 3)] --(BoardViewModel)--> [BoardUI (Layer 4)]
+                                                                                        |
+[Use Case] <--(Command)-------- [BoardController (Layer 3)] <--(Click x,y / Text)-------+
+
+Because they are separate artifacts, you can plug a Web Canvas UI, a native desktop GUI, a terminal text UI, or an automated test spy onto the exact same BoardPresenter without changing Layers 1–3.
+
+Crea un projecte i afegeix dins la informació d'aquesta conversa en forma de context.md
+Gemini 4 Hydrogen
+Ran for 1min 59s
+Worked for 1min 59s
+
+He creat l'estructura del projecte de C'escacs seguint l'Arquitectura Neta i he desat tota la informació d'aquesta conversa a context.md a l'arrel del projecte. A més, el projecte inclou l'esquelet modular complet separat per capes (core, application, adapters i infrastructure) amb una interfície web per consultar, copiar o descarregar context.md i provar un prototip interactiu del tauler hexagonal, entrada per text, xarxa simulada i avaluació.
+
+Pots accedir al meu bloc de notes de Gemini de C'escacs?
+Gemini 4 Hydrogen
+Ran for 4s
+Worked for 5s
+
+No, no puc accedir directament al teu bloc de notes de Gemini (ni a NotebookLM ni al teu historial privat de converses de Gemini).
+
+Si en vols incorporar el contingut al projecte, pots copiar i enganxar el text aquí (o pujar-ne l'exportació) i l'integraré a context.md i a l'estructura del projecte; si tinguessis les notes desades en un Google Doc o a Google Drive, sí que podríem configurar-hi una integració amb Google Workspace dins l'aplicació.
+
+Consulta la notació de C'escacs en "https://cescacs.orgfree.com/ca/notation.html" o la seva versió en anglès: "https://cescacs.orgfree.com/en/notation.html"
+Incorpora la documentació d'aquesta notació en el projecte.
+Gemini 4 Hydrogen
+Ran for 2min 57s
+Worked for 2min 57s
+
+He consultat la documentació oficial de la notació de C'escacs i l'he incorporada completa a docs/notation.md (coordenades CTL de 169 hexcacs, les 9 peces i [Redefine], CTL-AN/CTL-FAN, PDTL i CTL-PGN), actualitzant també context.md amb aquests estàndards. A més, he adaptat el domini i el prototip interactiu del projecte al tauler real de 169 hexcacs amb suport per a posicions inicials en PDTL, jugades en CTL-AN i una pestanya nova per consultar i descarregar docs/notation.md.
+
+Crec que fallen moltes regles en el prototipus. En concret: els moviments dels peons (per exemple, la captura), els moviments del elefants, la cavalcada pels cavalls, que no s'aplica pels pegasus (i ara sembla que la tenen aplicada, en canvi, no hi és aplicada als cavalls). Sospito que probablement les regles més enrevesades tampoc hi seran aplicades: la captura del peó esquiu (semblant en alguns aspectes a la captura al pas), la promoció dels peons, el peó en espera de promoció, el salt del rei, i els enrocs (els enrocs i el salt del rei hi són documentats en "https://cescacs.orgfree.com/en/castling.html").
+Gemini 4 Hydrogen
+Ran for 3min 48s
+Worked for 3min 47s
+
+Tens tota la raó: he consultat la documentació oficial de regles i enrocs (index.en.html i en/castling.html), l'he afegida a docs/rules.md i he reescrit completament el motor de regles del prototipus per implementar amb precisió totes les mecàniques de C'escacs:
+
+    Peons: pas d'1 o 2 caselles (des de qualsevol posició), moviment oblic sense captura de 60°, triple pas inicial només des dels 8 hexcacs inicials (excloent les columnes A, F i L), captura diagonal de 30°, captura al pas (@ / @@), captura del peó esquiu (@), promoció només a peces recuperables del mateix color (sense elefants i respectant el color de l'alfil), peó en espera de promoció (=&) i promoció forçada quan una peça torna a ser recuperable sense escac.
+
+    Elefants, Cavalls, Pegasus i Víbries: elefant amb 6 moviments (1 o 2 passos ortogonals endavant + 4 potes diagonals), cavall amb els 12 salts i les 12 cavalcades (sense captura i amb casella intermèdia lliure), i pegasus/víbria sense cavalcada.
+
+    Salt del rei i enrocs: els 5 salts del rei (amb captura permesa si no està en escac), els 19 enrocs simples (KRK / KRD) i els 5 enrocs dobles (KRR), verificant que la casella destí del rei no estigui amenaçada ni abans ni després de l'enroc.
+
+A més, he verificat el motor reproduint íntegrament les 69 jugades de la partida oficial Cescacs-A0001-44 i provant els casos de peó esquiu, promoció en espera (=&), promoció forçada i enroc doble (KRR-FGG).
+
+Vull afegir característiques de xarxa. L'aplicació tindrà forma de una web estàtica amb codi typescript, i vull afegir característiques de comunicació per xarxa, quan la pàgina s'executa en un portatil o un mòbil: 1) per bluetooth 2) compartint la mateixa xarxa local.
+Gemini 4 Hydrogen
+Ran for 2min 18s
+Worked for 2min 18s
+
+He afegit l'arquitectura de xarxa per a l'aplicació web estàtica darrere del port INetworkTransport (documentada a docs/networking.md i integrada al panell Multiplayer Network del prototipus), amb validació local idempotent dels moviments remots:
+
+    Mateixa xarxa local (Wi-Fi / LAN sense servidor):
+
+        WebRTC P2P (WebRtcLanTransport): Utilitza RTCPeerConnection i RTCDataChannel amb candidats ICE locals (iceServers: []) perquè un portàtil i un mòbil a la mateixa Wi-Fi es connectin directament intercanviant el token Offer / Answer (copiar/enganxar), sense cap servidor intermediari.
+
+        Pestanyes del mateix navegador (BroadcastNetworkTransport): Utilitza BroadcastChannel per sincronitzar partides en directe entre dues pestanyes del mateix dispositiu.
+
+        Relay WebSocket opcional (WebSocketNetworkTransport): Per connectar-se a un relé local (ws://...) si es vol emparellament automàtic a la xarxa local.
+
+    Bluetooth (WebBluetoothNetworkAdapter):
+
+        Implementat amb Web Bluetooth API (navigator.bluetooth) en mode GATT Central, amb fragmentació JSON de 20 bytes sobre un servei BLE dedicat (7c657363-6163-7300-0000-000000000001).
+
+        Limitació important del navegador: els navegadors web (Chrome/Edge a escriptori i Android; Safari iOS no ho suporta de forma nativa) només poden actuar com a GATT Central (client) i no com a GATT Peripheral (servidor), per la qual cosa la comunicació BLE directa requereix que almenys un dels extrems executi un pont/perifèric BLE natiu que exposi aquest servei (mentre que entre dos navegadors a la mateixa Wi-Fi, WebRTC LAN funciona directament sense cap programari addicional).
+
+Documenta-ho
+Gemini 4 Hydrogen
+Ran for 38s
+Worked for 38s
+
+He actualitzat i sincronitzat la documentació a docs/networking.md i context.md amb tots els adaptadors de xarxa reals implementats (WebRtcLanTransport, WebBluetoothNetworkTransport, BroadcastNetworkTransport, WebSocketNetworkTransport i SwitchableNetworkTransport), el protocol idempotent NetworkMessageDTO, els fluxos d'emparellament entre portàtil i mòbil, i les limitacions de Web Bluetooth en navegadors. També es pot consultar, copiar o descarregar directament des de les pestanyes Context Spec i Docs de la interfície web.
+
+Si vull canviar el prototipus per la meva interfície, què he de canviar?
+Gemini 4 Hydrogen
+Ran for 8s
+Worked for 8s
+
+Gràcies a l'Arquitectura Neta, només has de tocar la Capa 4 (src/infrastructure/ i el cablejat a src/App.tsx). Les capes src/core/, src/application/ i src/adapters/ es mantenen intactes.
+Què has de substituir o connectar
+
+    La teva interfície del tauler (substitueix src/infrastructure/HexBoardUI.tsx):
+
+        Entrada per pintar: Rep l'objecte BoardViewModel (src/application/ports.ts), que ja porta els 169 hexcacs (cells amb coordenades CTL, color 0|1|2, peça, selecció, destins legals i últim moviment), pdtlString, moveLog, candidateMoves, availableCastlings i pendingPromotion.
+
+        Accions de l'usuari: Connecta els teus esdeveniments (clics/arrossegament o caixes de text) als controladors:
+
+            boardController.handleHexClick({ q, line })
+
+            boardController.handleConfirmPromotion(pieceType)
+
+            boardController.handleCastling(code)
+
+            boardController.handleEvaluateBestMoves()
+
+            textController.submitMoveText(textCtlAn)
+
+            textController.applySetupText(textPdtl)
+
+    La teva interfície de xarxa (opcional, substitueix src/infrastructure/NetworkPanel.tsx):
+
+        Si fas servir una altra UI per Bluetooth / Wi-Fi LAN / WebSocket, només cal cridar els mètodes dels adaptadors (webRtcTransport, bluetoothTransport, broadcastTransport, webSocketTransport), canviar el transport actiu amb switchableTransport.setTransport(...) i subscriure't a subscribeState(...).
+
+    El punt d'entrada (src/App.tsx):
+
+        Elimina les pestanyes de documentació (ContextViewer, NotationDocsViewer, la vista de capes) si no les vols a l'app final, mantén la inicialització de BoardPresenter, GameCoordinator, BoardController i TextCommandController, i renderitza directament el teu component passat-li el viewModel i els controladors.
+
+    Només si la teva UI necessita dades visuals noves:
+
+        Si vols mostrar peces capturades, rellotges, fletxes d'escac o lletres [Redefine], afegeix aquests camps al BoardViewModel (src/application/ports.ts) i calcula'ls dins BoardPresenter (src/adapters/boardPresenter.ts), mai dins el component visual.
+
+Si us plau, documenta-ho. Aquesta documentació serà fonamentalment per a ús humà, mes que per a ús de la IA generativa, però tampoc se li ha de prohibir l'accés.
+Gemini 4 Hydrogen
+Ran for 1min 2s
+Worked for 1min 2s
+
+S'ha creat la guia per a desenvolupadors humans a docs/custom-ui.md, on s'explica pas a pas com substituir la interfície prototipus aprofitant BoardViewModel, BoardController, TextCommandController i SwitchableNetworkTransport sense tocar la lògica del joc. També s'ha enllaçat aquesta documentació des de context.md i s'ha afegit a la pestanya Docs de l'aplicació web perquè la puguis consultar, copiar o descarregar directament.
+
+Afegeix també una opció per a l'entrada manual de moviments, que es farà servir per comunicar les judades per email. També una opció ha de permetre establir una posició inicial diferent de la posició inicial per defecte, desar una partida amb tots els moviments o carregar una partida, amb una possible posició inicial (buida, si és la posició per defecte) i tots els moviments posteriors, també carregar una posició o salvar una posició. Les interfícies (tant la GUI com la remota) permeten jugar una vegada carregada la partida o inicialitzada.
+Gemini 4 Hydrogen
+Ran for 14h 24min 46s
+Worked for 14h 24min 46s
+
+S'han incorporat totes les opcions sol·licitades mantenint l'arquitectura neta i la sincronització entre la interfície gràfica i la remota:
+
+    Entrada manual i per email: A la pestanya Play & Email pots introduir jugades manualment en notació CTL-AN (incloent-hi línies numerades copiades d'un correu com 1. E7-E13), copiar el resum preparat per enviar per correu o obrir directament el client d'email amb la jugada i el PDTL resultant.
+
+    Posició inicial personalitzada i gestió de posicions (.pdtl): Pots establir una posició inicial diferent tant visualment sobre el tauler (Setup Position) com mitjançant text PDTL, així com desar la posició actual en un fitxer .pdtl o carregar-ne una de desada.
+
+    Desar i carregar partides completes: A la pestanya Game File pots desar i carregar partides (en JSON o transcripció de text) amb initialPdtl buit ("") quan parteix de la posició inicial per defecte, o amb el PDTL personalitzat si s'ha modificat, seguit de tots els moviments posteriors. Un cop carregada o inicialitzada una posició o partida, se sincronitza automàticament amb el rival connectat (i també manualment des del botó Sync Current Game del panell de xarxa) perquè tant la GUI com la interfície remota puguin continuar jugant immediatament.
+
+Existeix limitació referent a la versió de targeta gràfica que es fa servir? Actualment la targeta és una mica antiga (gtx 1060 6gb), amb previsió d'actualitzar-la. És per això que voldria, no només que el programa es pugui executar en aquesta antiga targeta, també que fos senzill la actualització a una targeta més moderna.
+Gemini 4 Hydrogen
+Ran for 48s
+Worked for 48s
+
+No hi ha cap limitació funcional al kernel CUDA (cescacsEvalKernel), ja que només utilitza aritmètica entera estàndard, memòria __constant__ i cudaStream_t sense instruccions exclusives d'arquitectures recents, i ocupa menys de 2 MB de VRAM (molt per sota dels 6 GB de la GTX 1060). L'únic requisit és compilar per a l'arquitectura Pascal de la GTX 1060 (sm_61) utilitzant CUDA Toolkit 11.x o 12.x (ja que CUDA 13 deixa de suportar Pascal).
+
+S'han actualitzat cuda/Makefile, cuda/CMakeLists.txt, docs/cuda-infrastructure.md i README.md perquè per defecte compilin un binari dual amb SASS natiu per a la GTX 1060 (sm_61) i PTX virtual (compute_61): així s'executarà al 100% a la teva GTX 1060 actual i, quan canviïs a una targeta moderna (RTX 30xx/40xx/50xx), el mateix executable funcionarà directament per JIT del driver o es podrà recompilar en una sola comanda (make clean && make GPU_ARCH=native).
+
+Es troba documentada la gestió dels heuristics, l'aprenentatge i quin és el seu valor inicial?
+Gemini 4 Hydrogen
+Ran for 44s
+Worked for 44s
+
+Fins ara la gestió externa dels heurístics i el pipeline d'aprenentatge (Texel Tuning, TD-Leaf(
+
+        
+
+      
+
+), NNUE i SPRT) ja eren descrits a la Secció 4 de context.md, però faltava documentar explícitament els seus valors inicials exactes i com s'envien en temps real al kernel CUDA.
+
+S'ha creat docs/heuristics-and-learning.md (també disponible a la pestanya Docs) i s'ha completat context.md amb tota l'especificació, incloent-hi els valors inicials per defecte (DEFAULT_HEURISTIC_WEIGHTS, versió weights-v2-official-cescacs): material en centipeons (P:100, E:200, J:300, N:400, G:800, R:1000, V:1500, D:1600, K:20000), bo pels tres alfils (100 cp), control del centre cap a F14 (10 cp per anell) i pes de mobilitat (2 cp per jugada).
+
+Documenta també la gestió de les obertures i els finals de partida
+Gemini 4 Hydrogen
+Ran for 45s
+Worked for 45s
+
+S'ha creat docs/openings-and-endgames.md (també visible a la pestanya Docs de la web) i s'ha referenciat a context.md i README.md. Documenta la separació per ports (IOpeningBookPort i ITablebasePort), l'indexació Zobrist sobre els 169 hexcacs per a transposicions d'obertures, la puntuació asimètrica dels finals a C'escacs (3-0 > 2-1 > 1-1 > 1-2 > 0-3, inclòs l'ofegat i les promocions diferides =&) i la càrrega de taules retrògrades en memòria RAM (HugePages) coordinada amb la cerca CPU i l'avaluació CUDA.
+
+Entenc que les obertures fan servir una clau Zobrist de 64 bits calculada sobre un valor PDTL mapejat sobre 169x18 claus aleatòries per a la posició de les peces en l'hexcaquer, perquè el torn actiu, els drets d'enroc i salt del rei així de l'hexcac objectiu de captura al pas o peó esquiu ja hi són en la configuració PDTL
+Gemini 4 Hydrogen
+Ran for 51s
+Worked for 51s
+
+Sí, és exactament així pel que fa als quatre primers camps del PDTL: la taula de 169 × 18 claus aleatòries codifica la col·locació de les peces a l'hexcaquer (camp 1) i es combina mitjançant XOR amb claus dedicades petites per al torn actiu (1 clau), els drets RKRrkr (6 claus) i els hexcacs objectiu actius de captura al pas o peó esquiu (camps 2–4). En canvi, els dos últims camps del PDTL (el rellotge de mig-moviments i el número de jugada) s'exclouen expressament de la clau Zobrist perquè dues transposicions que arriben a la mateixa posició en jugades diferents coincideixin al llibre d'obertures i a les taules de transposició. A més, tot i que el càlcul complet equival a mapar els camps 1–4 del PDTL, durant la cerca a la CPU la clau s'actualitza de manera incremental per XOR en temps constant sense haver de serialitzar text a cada node.
+
+En el GUI vull afegir una nova capacitat. Aquesta nova capacitat permet al jugador obrir un nou hexcaquer amb la posició actual i provar diferents moviments i respostes de l'oponent, com a mínim fins a una profunditat de 8 moviments (o indefinida). En cada posició d'aquest hexcaquer es mostraran les peces amenaçades, una previsió de les millors peces a moure en el següent moviment (tant per un jugador com per a l'altra), i la capacitat de fer enrera els moviments, però mai més enrera de la posició actual del joc.
+Gemini 4 Hydrogen
+Ran for 0s
+Worked for 15h 51min 27s
+
+Has documentat tot? Si no ho has fet, fes-ho
+Gemini 4 Hydrogen
+Ran for 1min 4s
+Worked for 1min 5s
+
+Faltava actualitzar la documentació amb les últimes funcionalitats afegides, i ja ha quedat tot completament documentat:
+
+    docs/email-and-games.md (també accessible a la pestanya Docs): detalla l'entrada manual i enviament per email (CTL-AN, prefixos numerats, mailto:), l'editor visual i textual de posicions inicials personalitzades, el desat/càrrega de posicions .pdtl i el format de partides desades (cescacs-game-v1 amb initialPdtl buit per defecte + moviments).
+
+    docs/networking.md, docs/custom-ui.md i context.md: actualitzats amb el nou missatge GAME_SYNC, syncGameToNetwork(), gameArchive.ts, PositionEditorBar.tsx i els nous camps i mètodes de BoardViewModel i TextCommandController.
+
+Add a README.md to the project. It must include how to run the code (the prototipe)
+Gemini 4 Hydrogen
+Ran for 30s
+Worked for 29s
+
+Added README.md to the project root with setup prerequisites, step-by-step commands to install dependencies and run the prototype (npm install, npm run dev on port 3000, npm run lint, npm run build, and npm run preview), plus an overview of the prototype features, Clean Architecture folders, and documentation files.
+
+Una petita observació referent al codi del fitxer "notation.ts" (en la carpeta "@/src/core"). En un moviment de captura al pas mai es pot produir una situació de promoció del peó, tot i que és cert que es pot donar en casos molt estranys (veritablement molt estranys) de captura del peó esquiu, Revisa la funció formatCtlAnMove per verificar que no existeix sobre consideració de casos. Sembla que podria ser correcte, per considerar els estanys casos de captura del peó esquiu que provoquen una promoció del peó.
+/src/core/notation.ts
+#12
+Gemini 4 Hydrogen
+Ran for 1min 6s
+Worked for 1min 7s
+
+Tens tota la raó. A formatCtlAnMove (src/core/notation.ts) hi havia sobreconsideració de casos perquè s'agrupaven isEnPassant i isScornfulCapture, i s'afegien piecePrefix, capPrefix i promoSuffix també a les captures al pas (@ i @@), on només intervenen peons i mai no és possible arribar a una casella de promoció.
+
+S'han separat les tres branques perquè només la captura del peó esquiu (isScornfulCapture) conservi el sufix de promoció (promoSuffix, per als casos extrems als flancs com ara I23@K24=D), mentre que isTripleFirstHexEnPassant i isEnPassant formaten directament ${origin}@@${dest} i ${origin}@${dest} sense cap prefix ni promoció impossibles.
+
+Vull afegir la programació CUDA i la programació de la comunicació amb aquesta infraestructura. Si us plau, pots afegir aquesta peça de programació?
+Gemini 4 Hydrogen
+Ran for 2min 59s
+Worked for 2min 26s
+
+Si us plau, si no ho has fet, afegeix la documentació pertienent a aquesta nova peça (la programació relativa a CUDA)
+Worked for 33s
+
+S'ha afegit la implementació completa de CUDA i la comunicació amb la infraestructura, juntament amb tota la seva documentació:
+
+    Servidor i kernel CUDA (cuda/): cescacs_soa.h, cescacs_eval.cu (memòria __constant__, buffers fixats amb cudaMallocHost, doble buffering amb cudaStream_t i lectures coalescents SoA alineades a warp), cescacs_cuda_server.cpp (/health i /evaluate-batch binari) i els fitxers de compilació Makefile i CMakeLists.txt.
+
+    Comunicació TypeScript i UI (src/adapters/ i src/infrastructure/): El còdec binari cudaSoaCodec.ts (CESC v1), l'adaptador CudaEvaluatorAdapter (amb comprovació /health i fallback opcional a CPU), el selector en temps real SwitchableBatchEvaluator i el panell EvaluatorPanel.tsx dins la pestanya Analysis.
+
+    Documentació: S'ha creat docs/cuda-infrastructure.md (accessible, copiable i descarregable a la pestanya Docs) detallant el format binari SoA, el disseny del kernel, la compilació amb nvcc, l'execució amb numactl en doble Xeon i la connexió des de la web; i s'han actualitzat docs/custom-ui.md, context.md i README.md.
+
+Existeix limitació referent a la versió de targeta gràfica que es fa servir? Actualment la targeta és una mica antiga (gtx 1060 6gb), amb previsió d'actualitzar-la. És per això que voldria, no només que el programa es pugui executar en aquesta antiga targeta, també que fos senzill la actualització a una targeta més moderna.
+Gemini 4 Hydrogen
+Ran for 37s
+Worked for 37s
+
+No hi ha cap limitació funcional al kernel CUDA (cescacsEvalKernel), ja que només utilitza aritmètica entera estàndard, memòria __constant__ i cudaStream_t sense instruccions exclusives d'arquitectures recents, i ocupa menys de 2 MB de VRAM (molt per sota dels 6 GB de la GTX 1060). L'únic requisit és compilar per a l'arquitectura Pascal de la GTX 1060 (sm_61) utilitzant CUDA Toolkit 11.x o 12.x (ja que CUDA 13 deixa de suportar Pascal).
+
+S'han actualitzat cuda/Makefile, cuda/CMakeLists.txt, docs/cuda-infrastructure.md i README.md perquè per defecte compilin un binari dual amb SASS natiu per a la GTX 1060 (sm_61) i PTX virtual (compute_61): així s'executarà al 100% a la teva GTX 1060 actual i, quan canviïs a una targeta moderna (RTX 30xx/40xx/50xx), el mateix executable funcionarà directament per JIT del driver o es podrà recompilar en una sola comanda (make clean && make GPU_ARCH=native).
+
+Es troba documentada la gestió dels heuristics, l'aprenentatge i quin és el seu valor inicial?
+Gemini 4 Hydrogen
+Ran for 34s
+Worked for 33s
+
+Fins ara la gestió externa dels heurístics i el pipeline d'aprenentatge (Texel Tuning, TD-Leaf(
+
+        
+
+      
+
+), NNUE i SPRT) ja eren descrits a la Secció 4 de context.md, però faltava documentar explícitament els seus valors inicials exactes i com s'envien en temps real al kernel CUDA.
+
+S'ha creat docs/heuristics-and-learning.md (també disponible a la pestanya Docs) i s'ha completat context.md amb tota l'especificació, incloent-hi els valors inicials per defecte (DEFAULT_HEURISTIC_WEIGHTS, versió weights-v2-official-cescacs): material en centipeons (P:100, E:200, J:300, N:400, G:800, R:1000, V:1500, D:1600, K:20000), bo pels tres alfils (100 cp), control del centre cap a F14 (10 cp per anell) i pes de mobilitat (2 cp per jugada).
+
+Documenta també la gestió de les obertures i els finals de partida
+Gemini 4 Hydrogen
+Ran for 34s
+Worked for 34s
+
+S'ha creat docs/openings-and-endgames.md (també visible a la pestanya Docs de la web) i s'ha referenciat a context.md i README.md. Documenta la separació per ports (IOpeningBookPort i ITablebasePort), l'indexació Zobrist sobre els 169 hexcacs per a transposicions d'obertures, la puntuació asimètrica dels finals a C'escacs (3-0 > 2-1 > 1-1 > 1-2 > 0-3, inclòs l'ofegat i les promocions diferides =&) i la càrrega de taules retrògrades en memòria RAM (HugePages) coordinada amb la cerca CPU i l'avaluació CUDA.
+
+Entenc que les obertures fan servir una clau Zobrist de 64 bits calculada sobre un valor PDTL mapejat sobre 169x18 claus aleatòries per a la posició de les peces en l'hexcaquer, perquè el torn actiu, els drets d'enroc i salt del rei així de l'hexcac objectiu de captura al pas o peó esquiu ja hi són en la configuració PDTL
+Gemini 4 Hydrogen
+Ran for 39s
+Worked for 40s
+
+Sí, és exactament així pel que fa als quatre primers camps del PDTL: la taula de 169 × 18 claus aleatòries codifica la col·locació de les peces a l'hexcaquer (camp 1) i es combina mitjançant XOR amb claus dedicades petites per al torn actiu (1 clau), els drets RKRrkr (6 claus) i els hexcacs objectiu actius de captura al pas o peó esquiu (camps 2–4). En canvi, els dos últims camps del PDTL (el rellotge de mig-moviments i el número de jugada) s'exclouen expressament de la clau Zobrist perquè dues transposicions que arriben a la mateixa posició en jugades diferents coincideixin al llibre d'obertures i a les taules de transposició. A més, tot i que el càlcul complet equival a mapar els camps 1–4 del PDTL, durant la cerca a la CPU la clau s'actualitza de manera incremental per XOR en temps constant sense haver de serialitzar text a cada node.
+
+En el GUI vull afegir una nova capacitat. Aquesta nova capacitat permet al jugador obrir un nou hexcaquer amb la posició actual i provar diferents moviments i respostes de l'oponent, com a mínim fins a una profunditat de 8 moviments (o indefinida). En cada posició d'aquest hexcaquer es mostraran les peces amenaçades, una previsió de les millors peces a moure en el següent moviment (tant per un jugador com per a l'altra), i la capacitat de fer enrera els moviments, però mai més enrera de la posició actual del joc.
+Gemini 4 Hydrogen
+Ran for 2min 49s
+Worked for 2min 48s
+
+    Export attack check and add threat analysisListo
+    Build exploration forecast service and controller hooksListo
+    Create interactive exploration hex board modalListo
+    Wire exploration trigger and verify buildListo
+
+S'ha afegit al GUI el botó Explore Board dins de la barra del tauler principal (Hex Prototype), que obre un nou hexcaquer d'exploració aïllat amb una còpia exacta de la posició actual sense alterar la partida en curs ni enviar jugades per xarxa. S'hi poden provar línies de moviments i respostes de l'oponent amb profunditat configurable (il·limitada per defecte, o limitada a 8 moviments / 16 semimoviments, 12 moviments o 8 semimoviments) i desfer jugades o saltar enrere fins a la posició arrel bloquejada, sense poder retrocedir mai més enrere del punt d'obertura. En cada posició s'hi mostren en temps real totes les peces amenaçades (indicant visualment al tauler i al llistat si estan indefenses o defensades i qui les ataca) i una previsió dual de les millors peces i moviments a fer a continuació tant per al jugador que té el torn com per a l'oponent.
+
+Has documentat aquesta nova funcionalitat?
+Gemini 4 Hydrogen
+Ran for 47s
+Worked for 47s
+
+    Write exploration sandbox documentationListo
+    Update README, context, and UI layer docsListo
+    Verify build and type-checkListo
+
+No ho havia documentat en el missatge anterior, però ja he afegit tota la documentació corresponent a docs/exploration-sandbox.md i l'he enllaçada dins la pestanya Docs de la interfície web. També s'han actualitzat el README.md, l'especificació arquitectònica a context.md, la guia docs/custom-ui.md i el resum de capes a Clean Layers.
+
+Vull actualitzar els heuristics, que ara: 1) hauran d'incorporar la mobilitat del rei 2) el domini de la pròpia cort 3) en la mobilitat de les peces s'haurà de considerar una penalització quan una peça està "clavada", perquè si es mou permet la captura d'una peça de valor superior que no està defensada, o que pot ser capturada per una peça de valor inferior a ella. 4) la captura d'una peça defensada no s'ha de calcular de manera inmediata, sinó amb una Quiescence search, per determinar el veritable resultat de la captura.
+Gemini 4 Hydrogen
+Ran for 3min 27s
+Worked for 3min 27s
+
+    Update EvaluatorWeights and build heuristic feature extractorListo
+    Upgrade CPU evaluator and add Quiescence SearchListo
+    Update CUDA SoA codec and GPU kernelListo
+    Wire Quiescence Search and update docsListo
+
+S'han actualitzat els heurístics (versió weights-v3-king-court-pin-qsearch) tant al motor CPU de referència com al protocol binari CUDA CESC SoA v2, incorporant la mobilitat segura del Rei (kingMobilityWeight), el domini de la pròpia cort (line <= 8 per a Blanques i line >= 20 per a Negres) i la detecció de peces clavades relatives (softPinPenaltyWeight), que descompta de la mobilitat les jugades que descobreixen una peça superior indefensa o atacable per una peça rival de menor valor. A més, s'ha integrat una Quiescence Search per lots tant a l'avaluador principal com al tauler d'exploració perquè tota captura d'una peça defensada es resolgui fins a una posició tranquil·la abans de puntuar-la. Tots els valors inicials, fórmules i formats actualitzats han quedat documentats a docs/heuristics-and-learning.md, docs/cuda-infrastructure.md i context.md.
