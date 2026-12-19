@@ -819,5 +819,19 @@ Sí, ha quedat documentat completament en tres llocs del repositori:
 
 ---
 
+<mark>Actualment l'evaluador recorre l'arbre alpha-beta, o només o fa pel cas de quiescence search?</mark> Gemini 4 Hydrogen Ran for 7s
 
+Actualment **només construeix arbre (minimax, sense poda alfa-beta) per als casos de Quiescence Search** (src/application/quiescenceSearch.ts), però no disposa encara d'una cerca principal Alfa-Beta de múltiples jugades (plies) sobre totes les continuacions tranquil·les.
 
+En concret:
+
+- A l'arrel avalua totes les jugades legals a 1 ply en un únic lot (IBatchEvaluator.evaluateBatch, CPU o CUDA): les jugades tranquil·les i captures segures reben directament l'avaluació estàtica, i només entren a l'arbre de Quiescence (maxQDepth = 4, +1 en escac, màxim 24 nodes/jugada) les jugades amb escac, captura de peça defensada o peça moguda que queda amenaçada (indefensa o atacada per peça inferior).
+
+- L'arbre de Quiescence es resol amb minimax complet sobre les fulles pre-recollides en lot (sense poda [alpha, beta] en temps real per poder enviar totes les fulles juntes al kernel CUDA d'una sola vegada); si vols, hi podem afegir una cerca Alfa-Beta amb Iterative Deepening i Transposition Table Zobrist (per exemple a profunditat 2–4 en CPU/híbrid).
+
+---
+
+<mark>S'ha d'incloure una cerca Alfa-Beta, i la crida Quiescence ha de quedar reservada per a l'aparició dels casos conflictius (escac o captura de peça defensada o peça moguda amenaçada) en les fulles de l'arbre Alfa-Beta. L'avaluació estàtica hauria de tenir una simplificació per aconseguir una ordenació dels moviments possibles a avaluar per l'arbre Alfa-Beta. Per decidir aquesta simplificació es prendrà un criteri d'eficiència, descartant els càlculs més costosos (que quedaran reservats per l'avaluació estàtica de les fulles de l'arbre) però procurant deixar una avaluació significativa, sense simplificar-la massa, però idealment molt eficient.</mark> Gemini 4 Hydrogen
+Ran for 5min 47s
+
+S'ha integrat una cerca **Alfa-Beta Negamax amb aprofundiment iteratiu (PVS, taula de transposició Zobrist, Killers i History)** tant al recomanador principal com al tauler d'exploració dual. L'ordenació dels moviments als nodes interiors fa servir una **avaluació estàtica simplificada i molt eficient** que descarta els càlculs costosos (mobilitat, mapes d'atacs globals, clavades toves i escanejos d'illes/cort) —reservats per a les fulles tranquil·les de l'arbre—, mantenint senyals significatius com material, control central per fase, disciplina d'obertura, estructura local de tropa i seguretat bàsica. La cerca **Quiescence** queda reservada exclusivament per a les **fulles horitzó conflictives** de l'arbre Alfa-Beta (escacs, captures de peces defensades o peces mogudes que queden amenaçades).
