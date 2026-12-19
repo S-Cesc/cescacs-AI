@@ -1,16 +1,64 @@
-import { GameState, Move, opponentOf } from '../core/gameState';
-import { PIECE_BASE_CP, getLowestAttackerValue } from '../core/heuristicFeatures';
-import { HexCoord, hexEqual } from '../core/hexCoords';
+import { GameState, Move, PieceColor, opponentOf } from '../core/gameState';
+import {
+  PIECE_BASE_CP,
+  buildSideAttackCounts,
+  computeGamePhases,
+  getLowestAttackerValue,
+} from '../core/heuristicFeatures';
+import { HexCoord, hexEqual, parseCtl } from '../core/hexCoords';
 import { formatCtlAnMove } from '../core/notation';
 import {
   applyMoveUnchecked,
+  doesPieceAttackHex,
   findKingHex,
   generateAllLegalMoves,
   isHexAttackedBy,
   isKingInCheck,
 } from '../core/ruleEngine';
 import { assessMcCooeyEndgame } from '../core/endgameKnowledge';
+import {
+  evaluateSelectiveCaptureSee,
+  getMvvLvaScore,
+} from '../core/staticExchangeEval';
 import { CandidateMoveScore, IBatchEvaluator } from './ports';
+
+export const DELTA_PRUNING_MARGIN_CP = 200;
+export const ENDGAME_DELTA_MIN_TOTAL_PIECES = 10;
+export const ENDGAME_DELTA_MIN_SIDE_NON_PAWN_MAT_CP = 400;
+
+/**
+ * Detects low-piece endgames where Zugzwang and promotion tactics make
+ * aggressive pruning (Delta Pruning / Null Move Pruning) unsafe.
+ */
+export function isLowPieceEndgame(state: GameState): boolean {
+  let totalPieces = 0;
+  let wNonPawnMat = 0;
+  let bNonPawnMat = 0;
+
+  for (const piece of state.board.values()) {
+    totalPieces++;
+    if (piece.type === 'K' || piece.type === 'P' || piece.type === 'E') continue;
+    const cp = PIECE_BASE_CP[piece.type];
+    if (piece.color === 'w') wNonPawnMat += cp;
+    else bNonPawnMat += cp;
+  }
+
+  if (totalPieces <= ENDGAME_DELTA_MIN_TOTAL_PIECES) return true;
+  if (Math.min(wNonPawnMat, bNonPawnMat) <= ENDGAME_DELTA_MIN_SIDE_NON_PAWN_MAT_CP) return true;
+  if (computeGamePhases(state).endgame >= 0.85) return true;
+
+  return false;
+}
+
+/**
+ * Delta Pruning MUST be disabled in two situations:
+ * 1) When the side to move is in check (stand-pat & delta bounds are illegal).
+ * 2) In endgames when very few pieces remain (or high endgame phase / promotion danger).
+ */
+export function shouldDisableDeltaPruning(state: GameState, inCheck: boolean): boolean {
+  if (inCheck) return true;
+  return isLowPieceEndgame(state);
+}
 
 interface QNode {
   readonly turn: 'w' | 'b';
@@ -23,6 +71,8 @@ interface TacticalEntry {
   readonly move: Move;
   readonly precomputedNext?: GameState;
   readonly givesCheck: boolean;
+  readonly mvvLvaScore: number;
+  readonly seeIsLosing: boolean;
 }
 
 export interface QuiescenceMoveEvaluationRequest {
@@ -102,38 +152,172 @@ export function isDefendedCaptureMove(state: GameState, move: Move): boolean {
 }
 
 /**
- * Triggers Quiescence Search whenever:
- * 1) The root side is currently in check (all evasions resolve follow-up checks/captures), OR
- * 2) The move delivers check (threat to the enemy King) — resolving checkmates & evasions, OR
- * 3) A capture hits a defended/attacked hex, OR
- * 4) A quiet move walks onto an opponent-attacked hex where the moved piece is undefended.
+ * Identifies any C'escacs promotion move:
+ *  - `promotion`: concrete promoted piece chosen
+ *  - `awaitingPromotion`: pawn reaching promotion rank awaiting choice
+ *  - `isDelayedPromotion`: forced delayed promotion of a previously promoted-zone pawn
  */
+export function isPromotionMove(move: Move): boolean {
+  return Boolean(move.promotion || move.awaitingPromotion || move.isDelayedPromotion);
+}
+
+function isOnlyKingDefendingHex(
+  state: GameState,
+  target: HexCoord,
+  defenderColor: PieceColor
+): boolean {
+  let hasKingDefender = false;
+  for (const [key, piece] of state.board.entries()) {
+    if (piece.color !== defenderColor) continue;
+    const from = parseCtl(key);
+    if (!from) continue;
+    if (!doesPieceAttackHex(state, from, piece, target)) continue;
+    if (piece.type === 'K') {
+      hasKingDefender = true;
+    } else {
+      return false;
+    }
+  }
+  return hasKingDefender;
+}
+
+/**
+ * Finds the highest-value non-King piece belonging to `targetColor` that is
+ * left hanging or tactically threatened in `state`:
+ *  1) Undefended while attacked by any opponent piece
+ *  2) Defended, but attacked by a strictly lower-value opponent piece
+ *  3) Defended ONLY by the King (which cannot legally recapture onto a defended hex)
+ *  4) Active en passant / scornful pawn capture threat (`state.enPassantField`)
+ *
+ * Returns the hex coordinate of the most valuable threatened piece (used as `focusHex`
+ * so Quiescence Search prioritizes resolving that threat first), or `null` if safe.
+ */
+export function findCriticalThreatHex(
+  state: GameState,
+  targetColor: PieceColor
+): HexCoord | null {
+  const attacks = buildSideAttackCounts(state);
+  const friendlyAttacks = targetColor === 'w' ? attacks.w : attacks.b;
+  const enemyLowest = targetColor === 'w' ? attacks.bLowest : attacks.wLowest;
+
+  let bestHex: HexCoord | null = null;
+  let bestVal = -1;
+
+  for (const [key, piece] of state.board.entries()) {
+    if (piece.color !== targetColor || piece.type === 'K') continue;
+    const minAtt = enemyLowest.get(key);
+    if (minAtt === undefined) continue;
+
+    const val = PIECE_BASE_CP[piece.type];
+    if (val <= bestVal) continue;
+
+    const coord = parseCtl(key);
+    if (!coord) continue;
+
+    const defCount = friendlyAttacks.get(key) ?? 0;
+    const isCritical =
+      defCount === 0 ||
+      minAtt < val ||
+      (defCount === 1 && isOnlyKingDefendingHex(state, coord, targetColor));
+
+    if (isCritical) {
+      bestVal = val;
+      bestHex = coord;
+    }
+  }
+
+  // Catch active en passant (@ / @@) and scornful pawn captures when enPassantField is set
+  if (
+    bestHex === null &&
+    state.enPassantField &&
+    state.enPassantField !== '-' &&
+    state.enPassantField !== '‐' &&
+    state.turn === opponentOf(targetColor)
+  ) {
+    const legal = generateAllLegalMoves(state);
+    for (const m of legal) {
+      if ((m.isEnPassant || m.isScornfulCapture) && m.capturedHex) {
+        return m.capturedHex;
+      }
+    }
+  }
+
+  return bestHex;
+}
+
+export interface QuiescenceResolutionTarget {
+  readonly needed: boolean;
+  readonly focusHex: HexCoord;
+}
+
+/**
+ * Determines whether Quiescence Search must resolve the horizon leaf after `move`,
+ * and returns the priority `focusHex` to explore first.
+ *
+ * Triggers whenever:
+ * 1) The root side is currently in check (all evasions resolve follow-up checks/captures), OR
+ * 2) The move delivers check (threat to the enemy King), OR
+ * 3) The move is a promotion (direct, awaiting, or delayed), OR
+ * 4) A capture hits a defended/attacked hex, OR
+ * 5) The moved piece lands on an attacked hex (undefended, lower-value attacker, or King-only defense), OR
+ * 6) ANY other friendly non-King piece is left hanging / critically threatened
+ *    (ignored pre-existing threats, discovered attacks, removed defenders, en passant / scornful).
+ */
+export function getQuiescenceResolutionTarget(
+  rootState: GameState,
+  move: Move,
+  nextState: GameState,
+  rootInCheck = isKingInCheck(rootState, rootState.turn)
+): QuiescenceResolutionTarget {
+  if (move.captured?.type === 'K') {
+    return { needed: false, focusHex: move.to };
+  }
+  if (rootInCheck || isKingInCheck(nextState, nextState.turn) || isPromotionMove(move)) {
+    return { needed: true, focusHex: move.to };
+  }
+  if (isDefendedCaptureMove(rootState, move)) {
+    return { needed: true, focusHex: move.to };
+  }
+
+  const opp = opponentOf(move.piece.color);
+  if (isHexAttackedBy(nextState, move.to, opp)) {
+    if (move.captured) {
+      return { needed: true, focusHex: move.to };
+    }
+    if (
+      !isHexAttackedBy(nextState, move.to, move.piece.color) ||
+      getLowestAttackerValue(nextState, move.to, opp) < PIECE_BASE_CP[move.piece.type] ||
+      isOnlyKingDefendingHex(nextState, move.to, move.piece.color)
+    ) {
+      return { needed: true, focusHex: move.to };
+    }
+  }
+
+  // Catch ignored pre-existing threats, discovered attacks, removed defenders, and en passant/scornful
+  const threatenedHex = findCriticalThreatHex(nextState, move.piece.color);
+  if (threatenedHex !== null) {
+    return { needed: true, focusHex: threatenedHex };
+  }
+
+  return { needed: false, focusHex: move.to };
+}
+
 export function needsQuiescenceResolution(
   rootState: GameState,
   move: Move,
   nextState: GameState,
   rootInCheck = isKingInCheck(rootState, rootState.turn)
 ): boolean {
-  if (move.captured?.type === 'K') return false;
-  if (rootInCheck) return true;
-  if (isKingInCheck(nextState, nextState.turn)) return true;
-  if (isDefendedCaptureMove(rootState, move)) return true;
-  const opp = opponentOf(move.piece.color);
-  if (!isHexAttackedBy(nextState, move.to, opp)) return false;
-  if (move.captured) return true;
-  if (!isHexAttackedBy(nextState, move.to, move.piece.color)) return true;
-  // Even if defended, trigger Q-search if lowest attacker is strictly lower value than moved piece
-  return getLowestAttackerValue(nextState, move.to, opp) < PIECE_BASE_CP[move.piece.type];
+  return getQuiescenceResolutionTarget(rootState, move, nextState, rootInCheck).needed;
 }
 
 function scoreTacticalEntry(entry: TacticalEntry, focusHex: HexCoord): number {
   const m = entry.move;
   const focusBonus = hexEqual(m.to, focusHex) ? 5000 : 0;
-  const capScore = m.captured ? PIECE_BASE_CP[m.captured.type] : 0;
-  const promoScore = m.promotion ? PIECE_BASE_CP[m.promotion] : 0;
+  const losingPenalty = entry.seeIsLosing ? -4000 : 0;
+  const promoScore = m.promotion ? PIECE_BASE_CP[m.promotion] : isPromotionMove(m) ? 150 : 0;
   const checkBonus = entry.givesCheck ? 250 : 0;
-  const moverCost = PIECE_BASE_CP[m.piece.type] * 0.1;
-  return focusBonus + capScore + promoScore + checkBonus - moverCost;
+  return focusBonus + losingPenalty + entry.mvvLvaScore * 10 + promoScore + checkBonus;
 }
 
 export function orderInCheckEvasions(
@@ -165,17 +349,64 @@ export function orderInCheckEvasions(
       : m.piece.type === 'K'
         ? 300
         : 200;
-    const promoScore = m.promotion ? PIECE_BASE_CP[m.promotion] : 0;
+    const promoScore = m.promotion ? PIECE_BASE_CP[m.promotion] : isPromotionMove(m) ? 150 : 0;
     const checkBonus = givesCheck ? 250 : 0;
+    const mvvLvaScore = m.captured ? getMvvLvaScore(m.captured.type, m.piece.type) : 0;
 
     return {
-      entry: { move: m, precomputedNext: next, givesCheck } as TacticalEntry,
+      entry: {
+        move: m,
+        precomputedNext: next,
+        givesCheck,
+        mvvLvaScore,
+        seeIsLosing: false,
+      } as TacticalEntry,
       sortScore: focusBonus + capScore + promoScore + checkBonus + safetyBonus,
     };
   });
 
   scored.sort((a, b) => b.sortScore - a.sortScore);
   return scored.slice(0, maxEvasions).map((s) => s.entry);
+}
+
+/**
+ * Step 1 of the Quiescence pipeline: generates and sorts tactical candidates
+ * (captures, promotions, and checks in qDepth <= 1) purely by MVV-LVA + recapture focus,
+ * WITHOUT running SEE yet so Delta Pruning can run before SEE.
+ */
+export function orderTacticalCandidatesByMvvLva(
+  state: GameState,
+  moves: readonly Move[],
+  focusHex: HexCoord,
+  depth: number
+): TacticalEntry[] {
+  const opp = opponentOf(state.turn);
+  const enemyKing = depth <= 1 ? findKingHex(state, opp) : null;
+  const tactical: TacticalEntry[] = [];
+
+  for (const m of moves) {
+    const isCapture = Boolean(m.captured);
+    const isPromo = isPromotionMove(m);
+    let include = isCapture || isPromo;
+    const mvvLvaScore = isCapture ? getMvvLvaScore(m.captured!.type, m.piece.type) : 0;
+
+    let precomputedNext: GameState | undefined;
+    let givesCheck = false;
+    if (enemyKing && couldMoveGiveCheck(m, enemyKing)) {
+      precomputedNext = applyMoveUnchecked(state, m);
+      givesCheck = isKingInCheck(precomputedNext, opp);
+      if (givesCheck) {
+        include = true;
+      }
+    }
+
+    if (include) {
+      tactical.push({ move: m, precomputedNext, givesCheck, mvvLvaScore, seeIsLosing: false });
+    }
+  }
+
+  tactical.sort((a, b) => scoreTacticalEntry(b, focusHex) - scoreTacticalEntry(a, focusHex));
+  return tactical;
 }
 
 export function orderTacticalMoves(
@@ -185,42 +416,23 @@ export function orderTacticalMoves(
   depth: number,
   maxBranch: number
 ): TacticalEntry[] {
-  const opp = opponentOf(state.turn);
-  const enemyKing = depth <= 1 ? findKingHex(state, opp) : null;
-  const tactical: TacticalEntry[] = [];
+  const ordered = orderTacticalCandidatesByMvvLva(state, moves, focusHex, depth);
+  const filtered: TacticalEntry[] = [];
 
-  for (const m of moves) {
-    const isCapture = Boolean(m.captured);
-    const isPromo = m.promotion !== undefined;
-    let isGoodTactical = isPromo;
-
-    if (isCapture) {
-      if (hexEqual(m.to, focusHex) || depth === 0) {
-        isGoodTactical = true;
-      } else {
-        const capVal = PIECE_BASE_CP[m.captured!.type];
-        const moverVal = PIECE_BASE_CP[m.piece.type];
-        isGoodTactical = capVal >= moverVal || !isHexAttackedBy(state, m.to, opp);
+  for (const entry of ordered) {
+    if (entry.move.captured) {
+      const capEval = evaluateSelectiveCaptureSee(state, entry.move);
+      if (depth > 0 && !hexEqual(entry.move.to, focusHex) && capEval.isLosing) {
+        continue;
       }
+      filtered.push({ ...entry, seeIsLosing: capEval.isLosing });
+    } else {
+      filtered.push(entry);
     }
-
-    let precomputedNext: GameState | undefined;
-    let givesCheck = false;
-    if (enemyKing && couldMoveGiveCheck(m, enemyKing)) {
-      precomputedNext = applyMoveUnchecked(state, m);
-      givesCheck = isKingInCheck(precomputedNext, opp);
-      if (givesCheck) {
-        isGoodTactical = true;
-      }
-    }
-
-    if (isGoodTactical) {
-      tactical.push({ move: m, precomputedNext, givesCheck });
-    }
+    if (filtered.length >= maxBranch) break;
   }
 
-  tactical.sort((a, b) => scoreTacticalEntry(b, focusHex) - scoreTacticalEntry(a, focusHex));
-  return tactical.slice(0, maxBranch);
+  return filtered;
 }
 
 function buildQuiescenceTree(
@@ -372,7 +584,8 @@ export async function evaluateMoveSetsWithQuiescence(
     const rootInCheck = isKingInCheck(rootState, rootState.turn);
     return moves.map((move) => {
       const nextState = applyMoveUnchecked(rootState, move);
-      if (!needsQuiescenceResolution(rootState, move, nextState, rootInCheck)) {
+      const qTarget = getQuiescenceResolutionTarget(rootState, move, nextState, rootInCheck);
+      if (!qTarget.needed) {
         const leafIdx = leafStates.length;
         leafStates.push(nextState);
         return { kind: 'direct', move, leafIdx };
@@ -380,7 +593,7 @@ export async function evaluateMoveSetsWithQuiescence(
 
       const tree = buildQuiescenceTree(
         nextState,
-        move.to,
+        qTarget.focusHex,
         0,
         maxQDepth,
         maxBranch,
@@ -422,12 +635,23 @@ export interface QuiescenceAlphaBetaContext {
   readonly maxBranch: number;
   readonly staticEvalWhite: (state: GameState) => number;
   readonly leafSamples?: GameState[];
+  readonly enableDeltaPruning?: boolean;
+  readonly deltaMarginCp?: number;
+  deltaPruned?: number;
+  seePruned?: number;
 }
 
 /**
  * Recursive Negamax Alpha-Beta Quiescence Search invoked exclusively when
  * an Alpha-Beta horizon leaf triggers a conflicting tactical condition
- * (in check / delivered check, capture of a defended piece, or moved piece left threatened).
+ * (in check / delivered check, promotion, capture of a defended piece, or moved piece left threatened).
+ *
+ * Tactical pipeline order (when not in check):
+ *   1. Ordering (MVV-LVA lookup table + recapture focus + promo/check)
+ *   2. Delta Pruning (disabled in check and low-piece endgames; skipped on checks/promotions)
+ *   3. Selective SEE filter (runs full recursive SEE only when attacker > victim & defended)
+ *   4. Recursive exploration
+ *
  * Returns score strictly from `state.turn`'s point of view.
  */
 export function quiescenceAlphaBeta(
@@ -462,7 +686,7 @@ export function quiescenceAlphaBeta(
     return Math.round(ctx.staticEvalWhite(state) * sideSign);
   }
 
-  // Stand-pat is illegal when in check; expand ordered legal evasions instead.
+  // Stand-pat AND Delta Pruning are strictly disabled when in check; expand legal evasions.
   if (inCheck) {
     const maxEvasions = qDepth === 0 ? Math.max(ctx.maxBranch + 4, 8) : Math.max(ctx.maxBranch + 2, 6);
     const evasions = orderInCheckEvasions(state, legal, focusHex, maxEvasions);
@@ -504,16 +728,47 @@ export function quiescenceAlphaBeta(
   }
 
   const branch = Math.max(2, ctx.maxBranch - Math.floor(qDepth / 2));
-  const tacticalEntries = orderTacticalMoves(state, legal, focusHex, qDepth, branch);
-  for (const entry of tacticalEntries) {
+  const allowDeltaPruning =
+    ctx.enableDeltaPruning !== false && !shouldDisableDeltaPruning(state, inCheck);
+  const deltaMarginCp = ctx.deltaMarginCp ?? DELTA_PRUNING_MARGIN_CP;
+
+  // Step 1: Ordering (MVV-LVA + recapture focus + promo/check, zero SEE yet)
+  const orderedCandidates = orderTacticalCandidatesByMvvLva(state, legal, focusHex, qDepth);
+  let expanded = 0;
+
+  for (const entry of orderedCandidates) {
+    if (expanded >= branch) break;
     if (qDepth > 0 && ctx.budgetRemaining <= 0) break;
+
+    const m = entry.move;
+
+    // Step 2: Delta Pruning (disabled in check and low-piece endgames; skipped for promotions/checks)
+    if (allowDeltaPruning && !isPromotionMove(m) && !entry.givesCheck) {
+      const capturedGain = m.captured ? PIECE_BASE_CP[m.captured.type] : 0;
+      if (standPat + capturedGain + deltaMarginCp < alpha) {
+        if (ctx.deltaPruned !== undefined) ctx.deltaPruned++;
+        continue;
+      }
+    }
+
+    // Step 3: Selective SEE filter (only runs full recursive SEE when attacker > victim & defended)
+    if (m.captured) {
+      const seeResult = evaluateSelectiveCaptureSee(state, m);
+      if (qDepth > 0 && !hexEqual(m.to, focusHex) && seeResult.isLosing) {
+        if (ctx.seePruned !== undefined) ctx.seePruned++;
+        continue;
+      }
+    }
+
+    // Step 4: Recursive exploration
+    expanded++;
     ctx.budgetRemaining--;
-    const next = entry.precomputedNext ?? applyMoveUnchecked(state, entry.move);
+    const next = entry.precomputedNext ?? applyMoveUnchecked(state, m);
     const score = -quiescenceAlphaBeta(
       next,
       -beta,
       -alpha,
-      entry.move.to,
+      m.to,
       qDepth + 1,
       ply + 1,
       ctx

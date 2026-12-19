@@ -18,6 +18,8 @@ import {
   analyzeExplorationPosition,
 } from './explorationService';
 import { searchAlphaBetaWithQuiescence } from './alphaBetaSearch';
+import { HistoryTable } from './historyTable';
+import { TranspositionTable } from './transpositionTable';
 import {
   AvailableCastlingViewModel,
   CandidateMoveScore,
@@ -38,6 +40,8 @@ export class GameCoordinator {
   private statusMessage: string | null = null;
   private errorMessage: string | null = null;
   private readonly seenSequences = new Map<string, number>();
+  private readonly transpositionTable = new TranspositionTable();
+  private readonly historyTable = new HistoryTable();
 
   constructor(
     initialState: GameState,
@@ -83,7 +87,7 @@ export class GameCoordinator {
     state: GameState,
     topN = 5
   ): Promise<ExplorationAnalysis> {
-    return analyzeExplorationPosition(state, this.evaluator, topN);
+    return analyzeExplorationPosition(state, this.evaluator, topN, this.transpositionTable);
   }
 
   private handleIncomingNetworkMessage(msg: NetworkMessageDTO): void {
@@ -265,6 +269,8 @@ export class GameCoordinator {
     this.legalMovesForSelection = [];
     this.pendingPromotion = null;
     this.candidateMoves = [];
+    this.transpositionTable.clear();
+    this.historyTable.clear();
     this.errorMessage = null;
     this.statusMessage = broadcast
       ? this.initialPdtl === ''
@@ -333,6 +339,8 @@ export class GameCoordinator {
     this.legalMovesForSelection = [];
     this.pendingPromotion = null;
     this.candidateMoves = [];
+    this.transpositionTable.clear();
+    this.historyTable.clear();
     this.errorMessage = null;
     this.statusMessage = broadcast
       ? `Loaded game (${appliedNotations.length} moves${normalizedInitial ? ', custom initial position' : ', default start'}). Ready to play.`
@@ -409,11 +417,13 @@ export class GameCoordinator {
       const result = await searchAlphaBetaWithQuiescence(this.state, this.evaluator, {
         maxDepth: 3,
         timeBudgetMs: 1400,
+        tt: this.transpositionTable,
+        history: this.historyTable,
       });
 
       this.candidateMoves = result.rankedMoves.slice(0, topN);
       this.errorMessage = null;
-      this.statusMessage = `Alpha-Beta d${result.completedDepth} (${result.nodesVisited} nodes, ${result.cutoffs} cutoffs, ${result.quiescenceLeavesTriggered} q-leaves) on ${this.evaluator.backendName} (${this.evaluator.weightsVersion}).`;
+      this.statusMessage = `Alpha-Beta d${result.completedDepth} (${result.nodesVisited} nodes, ${result.cutoffs} cutoffs, TT ${result.ttHits} hits, ${result.quiescenceLeavesTriggered} q-leaves) on ${this.evaluator.backendName} (${this.evaluator.weightsVersion}).`;
       this.publish();
     } catch (err) {
       this.candidateMoves = [];

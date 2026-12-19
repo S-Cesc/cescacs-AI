@@ -4,6 +4,7 @@ import { BoardThreatAnalysis, analyzeThreatenedPieces } from '../core/positionAn
 import { isKingInCheck } from '../core/ruleEngine';
 import { searchAlphaBetaWithQuiescence } from './alphaBetaSearch';
 import { CandidateMoveScore, IBatchEvaluator } from './ports';
+import { TranspositionTable } from './transpositionTable';
 
 export interface PieceForecastSummary {
   readonly fromHex: string;
@@ -70,7 +71,8 @@ function summarizeMovesAndPieces(
 export async function analyzeExplorationPosition(
   state: GameState,
   evaluator: IBatchEvaluator,
-  topN = 5
+  topN = 5,
+  tt?: TranspositionTable
 ): Promise<ExplorationAnalysis> {
   const threats = analyzeThreatenedPieces(state);
 
@@ -86,10 +88,12 @@ export async function analyzeExplorationPosition(
   const activeSearch = await searchAlphaBetaWithQuiescence(state, evaluator, {
     maxDepth: 3,
     timeBudgetMs: 450,
+    tt,
   });
   const otherSearch = await searchAlphaBetaWithQuiescence(otherPerspectiveState, evaluator, {
     maxDepth: 2,
     timeBudgetMs: 350,
+    tt,
   });
 
   const activeSummary = summarizeMovesAndPieces(activeSearch.rankedMoves, topN);

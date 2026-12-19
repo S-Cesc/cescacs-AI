@@ -14,16 +14,27 @@ import {
   generateAllLegalMoves,
   generateAllPseudoMoves,
   hasAnyLegalMove,
-  isHexAttackedBy,
   isKingInCheck,
 } from '../core/ruleEngine';
-import { computeZobristKey, formatZobristHex } from '../core/zobrist';
+import {
+  evaluateSelectiveCaptureSee,
+} from '../core/staticExchangeEval';
+import { computeZobristKey } from '../core/zobrist';
 import { CandidateMoveScore, IBatchEvaluator } from './ports';
 import {
   couldMoveGiveCheck,
-  needsQuiescenceResolution,
+  getQuiescenceResolutionTarget,
+  isPromotionMove,
   quiescenceAlphaBeta,
 } from './quiescenceSearch';
+import { HistoryTable } from './historyTable';
+import {
+  MATE_BOUND,
+  MATE_PLY_STEP,
+  MATE_SCORE,
+  TTFlag,
+  TranspositionTable,
+} from './transpositionTable';
 
 export interface AlphaBetaSearchOptions {
   readonly maxDepth?: number;
@@ -32,6 +43,8 @@ export interface AlphaBetaSearchOptions {
   readonly maxQDepth?: number;
   readonly maxQBranch?: number;
   readonly maxQNodesPerLeaf?: number;
+  readonly tt?: TranspositionTable;
+  readonly history?: HistoryTable;
 }
 
 export interface AlphaBetaSearchResult {
@@ -41,23 +54,26 @@ export interface AlphaBetaSearchResult {
   readonly quiescenceLeavesTriggered: number;
   readonly quietLeavesEvaluated: number;
   readonly ttHits: number;
+  readonly ttStores: number;
+  readonly ttCollisions: number;
+  readonly ttFillPermille: number;
+  readonly ttGeneration: number;
+  readonly lmrReductions: number;
+  readonly lmrResearches: number;
+  readonly iirReductions: number;
+  readonly lmrDampenedByIir: number;
+  readonly nmpAttempts: number;
+  readonly nmpCutoffs: number;
   readonly cutoffs: number;
   readonly elapsedMs: number;
-}
-
-type TTFlag = 'EXACT' | 'LOWER' | 'UPPER';
-
-interface TTEntry {
-  readonly depth: number;
-  readonly score: number;
-  readonly flag: TTFlag;
-  readonly bestMoveNotation?: string;
 }
 
 interface OrderedPseudoMove {
   readonly move: Move;
   readonly notation: string;
   readonly orderScore: number;
+  readonly isKiller: boolean;
+  readonly isLosingCapture: boolean;
 }
 
 interface OrderedRootMove {
@@ -75,20 +91,205 @@ interface SearchContext {
   readonly maxQBranch: number;
   readonly maxQNodesPerLeaf: number;
   readonly staticEvalWhite: (state: GameState) => number;
-  readonly tt: Map<string, TTEntry>;
+  readonly tt: TranspositionTable;
   readonly killers: [string | null, string | null][];
-  readonly history: Map<string, number>;
+  readonly history: HistoryTable;
   readonly leafSamples: GameState[];
   nodesVisited: number;
   quiescenceLeavesTriggered: number;
   quietLeavesEvaluated: number;
-  ttHits: number;
+  lmrReductions: number;
+  lmrResearches: number;
+  iirReductions: number;
+  lmrDampenedByIir: number;
+  nmpAttempts: number;
+  nmpCutoffs: number;
   cutoffs: number;
   aborted: boolean;
 }
 
 const INF = 1_000_000;
-const MATE_SCORE = 20_000;
+
+/**
+ * Precomputed 64x64 Late Move Reductions table:
+ *   R = floor(0.75 + ln(depth) * ln(moveIndex) / 2.25)
+ */
+export const LMR_TABLE: readonly (readonly number[])[] = (() => {
+  const table: number[][] = Array.from({ length: 64 }, () => new Array<number>(64).fill(0));
+  for (let d = 1; d < 64; d++) {
+    for (let m = 1; m < 64; m++) {
+      table[d][m] = Math.floor(0.75 + (Math.log(d) * Math.log(m)) / 2.25);
+    }
+  }
+  return table;
+})();
+
+export interface LmrConditionParams {
+  readonly isPV: boolean;
+  readonly remainingDepth: number;
+  readonly legalExpanded: number; // 1-indexed count of legal moves searched at this node
+  readonly inCheck: boolean;
+  readonly givesCheck: boolean;
+  readonly isCapture: boolean;
+  readonly isLosingCapture: boolean; // true only when selective SEE returned < 0
+  readonly isPromotion: boolean;
+  readonly isKiller: boolean;
+  readonly historyScore: number;
+  readonly iirApplied?: boolean; // true when this node was already reduced by 1 via IIR
+}
+
+/**
+ * Computes the safe LMR depth reduction R (>= 0).
+ * Strictly returns 0 (no reduction) when:
+ *  - node is a PV node (beta - alpha > 1)
+ *  - remainingDepth < 3 or within first 3 legal moves
+ *  - either side is in check (inCheck || givesCheck)
+ *  - move is a good/equal/undefended capture (SEE >= 0) or a promotion
+ *  - move is a ply-indexed Killer move
+ * When IIR already reduced this node (`iirApplied`), subtracts 1 ply from R
+ * so late moves do not suffer excessive double reduction (IIR + full LMR).
+ * Clamps R to [0, remainingDepth - 2] so LMR never drops directly into Quiescence.
+ */
+export function computeLmrReduction(params: LmrConditionParams): number {
+  if (params.isPV) return 0;
+  if (params.remainingDepth < 3) return 0;
+  if (params.legalExpanded < 4) return 0;
+  if (params.inCheck || params.givesCheck) return 0;
+  if (params.isPromotion) return 0;
+  if (params.isCapture && !params.isLosingCapture) return 0;
+  if (params.isKiller) return 0;
+
+  let r =
+    LMR_TABLE[Math.min(params.remainingDepth, 63)][Math.min(params.legalExpanded - 1, 63)];
+  if (!params.isCapture) {
+    if (params.historyScore >= 800) {
+      r -= 1;
+    } else if (params.historyScore <= -1200) {
+      r += 1;
+    }
+  }
+  if (params.iirApplied) {
+    // Compensate for the 1-ply IIR reduction already applied at this node
+    r -= 1;
+  }
+  return Math.max(0, Math.min(params.remainingDepth - 2, r));
+}
+
+export const IIR_MIN_DEPTH = 4;
+export const IIR_PV_MIN_DEPTH = 6;
+
+export interface IirConditionParams {
+  readonly hasTtMove: boolean;
+  readonly remainingDepth: number;
+  readonly isPV: boolean;
+  readonly inCheck: boolean;
+  readonly hasForcedDelayedPromotion: boolean;
+}
+
+/**
+ * Internal Iterative Reductions (IIR):
+ * When a deep node lacks a TT best move for move ordering, reduce its depth by 1
+ * so it fills the TT faster for the next iterative-deepening pass.
+ * Never reduces in check, during forced delayed promotions, or shallow PV nodes.
+ */
+export function shouldApplyIir(params: IirConditionParams): boolean {
+  if (params.hasTtMove) return false;
+  if (params.inCheck) return false;
+  if (params.hasForcedDelayedPromotion) return false;
+  const minDepth = params.isPV ? IIR_PV_MIN_DEPTH : IIR_MIN_DEPTH;
+  return params.remainingDepth >= minDepth;
+}
+
+export const NMP_MIN_DEPTH = 3;
+export const NMP_EVAL_MARGIN_CP = 60;
+export const NMP_MIN_TOTAL_PIECES = 12;
+export const NMP_MIN_SIDE_NON_PAWN_MAT_CP = 400;
+
+/**
+ * Disables Null Move Pruning when few pieces remain or non-pawn material is depleted
+ * (classic Zugzwang risk):
+ * - Total pieces on the hexboard <= NMP_MIN_TOTAL_PIECES (12), OR
+ * - Side to move has <= 400 cp of non-pawn/non-halberdier material (only King + P/E + <=1 minor), OR
+ * - Opponent has no non-pawn/non-halberdier pieces remaining.
+ */
+export function isNmpEndgameZugzwang(state: GameState): boolean {
+  let totalPieces = 0;
+  let stmNonPawnMat = 0;
+  let oppNonPawnMat = 0;
+
+  for (const piece of state.board.values()) {
+    totalPieces++;
+    if (piece.type === 'K' || piece.type === 'P' || piece.type === 'E') continue;
+    const cp = PIECE_BASE_CP[piece.type];
+    if (piece.color === state.turn) stmNonPawnMat += cp;
+    else oppNonPawnMat += cp;
+  }
+
+  return (
+    totalPieces <= NMP_MIN_TOTAL_PIECES ||
+    stmNonPawnMat <= NMP_MIN_SIDE_NON_PAWN_MAT_CP ||
+    oppNonPawnMat <= 0
+  );
+}
+
+/**
+ * Produces the Null Move state (passing the turn to the opponent).
+ * - Flips `turn`
+ * - Clears `enPassantField` to `'-'` (forfeits any en passant / scornful pawn target)
+ * - Increments `halfmoveClock` (and `moveNumber` when Black passes)
+ * - Clears `lastMove` so downstream horizon logic never inspects a stale move
+ * `computeZobristKey(nullState)` automatically hashes both flipped turn and cleared en passant.
+ */
+export function applyNullMove(state: GameState): GameState {
+  return {
+    turn: opponentOf(state.turn),
+    castlingStatus: state.castlingStatus,
+    enPassantField: '-',
+    halfmoveClock: state.halfmoveClock + 1,
+    moveNumber: state.turn === 'b' ? state.moveNumber + 1 : state.moveNumber,
+    board: state.board,
+    history: state.history,
+    lastMove: undefined,
+  };
+}
+
+export interface NmpConditionParams {
+  readonly allowNullMove: boolean;
+  readonly isPV: boolean;
+  readonly remainingDepth: number;
+  readonly inCheck: boolean;
+  readonly isEndgameZugzwang: boolean;
+  readonly hasForcedDelayedPromotion: boolean;
+  readonly beta: number;
+  readonly staticEval: number;
+  readonly marginCp?: number;
+}
+
+/**
+ * Returns the Null Move depth reduction R (>= 2) when ALL NMP guards pass,
+ * or 0 when Null Move Pruning MUST be skipped:
+ *  - Consecutive null moves (`!allowNullMove`)
+ *  - PV nodes (`isPV`: exact score required, not just a lower bound)
+ *  - Shallow nodes (`remainingDepth < NMP_MIN_DEPTH`)
+ *  - In check (zugzwang / illegal pass)
+ *  - Low-piece endgame (zugzwang risk)
+ *  - Forced delayed promotion pending (cannot pass in C'escacs)
+ *  - Searching near mate (`|beta| >= MATE_BOUND`)
+ *  - Static evaluation below `beta + margin`
+ */
+export function computeNullMoveReduction(params: NmpConditionParams): number {
+  if (!params.allowNullMove) return 0;
+  if (params.isPV) return 0;
+  if (params.remainingDepth < NMP_MIN_DEPTH) return 0;
+  if (params.inCheck) return 0;
+  if (params.isEndgameZugzwang) return 0;
+  if (params.hasForcedDelayedPromotion) return 0;
+  if (Math.abs(params.beta) >= MATE_BOUND) return 0;
+  const margin = params.marginCp ?? NMP_EVAL_MARGIN_CP;
+  if (params.staticEval < params.beta + margin) return 0;
+
+  return params.remainingDepth >= 6 ? 3 : 2;
+}
 
 function nowMs(): number {
   return typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -116,22 +317,17 @@ function recordKiller(ctx: SearchContext, ply: number, notation: string): void {
   }
 }
 
-function recordHistory(ctx: SearchContext, notation: string, depth: number): void {
-  const prev = ctx.history.get(notation) ?? 0;
-  ctx.history.set(notation, Math.min(3000, prev + depth * depth * 12));
-}
 
-function generatePseudoMovesOrForced(state: GameState): Move[] {
-  const forced = findForcedDelayedPromotions(state);
-  if (forced.length > 0) return forced;
-  return generateAllPseudoMoves(state);
-}
+
 
 /**
- * Orders moves in O(1) per move (zero board Map cloning during interior ordering!)
- * combining TT best move, MVV-LVA + single-hex destination check, check geometry,
- * Killer/History, and `scoreMoveFastIncremental` (material, phase center, opening discipline,
- * local pawn/elephant links, court safety).
+ * Orders moves in strict non-overlapping priority bands:
+ *   1. TT Hash Move:                    1,000,000
+ *   2. Winning / equal / safe captures: 100,000 + MVV-LVA (selective recursive SEE only if attacker > victim & defended)
+ *   3. Non-capture promotions:          90,000 + promoted piece cp
+ *   4. Killer moves (ply-indexed):      80,000 / 75,000
+ *   5. Quiet moves (History + O(1) incremental static delta, clamped): 0..50,000
+ *   6. Losing captures (SEE < 0):       -100,000 + MVV-LVA + clamped SEE
  */
 function orderPseudoMovesFast(
   state: GameState,
@@ -151,41 +347,49 @@ function orderPseudoMovesFast(
   for (let i = 0; i < candidateMoves.length; i++) {
     const move = candidateMoves[i];
     const notation = formatCtlAnMove(move);
-    let priority = 0;
+    let orderScore = 0;
+    let isKiller = false;
+    let isLosingCapture = false;
 
     if (ttBestNotation && notation === ttBestNotation) {
-      priority += 200_000;
+      orderScore = 1_000_000;
+    } else if (move.captured) {
+      // Initial MVV-LVA table score + selective full recursive SEE (only when attacker > victim & defended)
+      const capEval = evaluateSelectiveCaptureSee(state, move);
+      isLosingCapture = capEval.isLosing;
+      const checkBonus = enemyKing && couldMoveGiveCheck(move, enemyKing) ? 500 : 0;
+
+      if (capEval.isLosing) {
+        // Demote losing captures below quiet moves; order least bad first
+        orderScore =
+          -100_000 + capEval.mvvLvaScore + Math.max(-20_000, capEval.seeScore) + checkBonus;
+      } else {
+        orderScore = 100_000 + capEval.mvvLvaScore + checkBonus;
+      }
+    } else if (isPromotionMove(move)) {
+      const checkBonus = enemyKing && couldMoveGiveCheck(move, enemyKing) ? 500 : 0;
+      const promoCp = move.promotion ? PIECE_BASE_CP[move.promotion] : 150;
+      orderScore = 90_000 + promoCp + checkBonus;
+    } else if (notation === killer0) {
+      isKiller = true;
+      orderScore = 80_000;
+    } else if (notation === killer1) {
+      isKiller = true;
+      orderScore = 75_000;
     } else {
-      if (move.captured) {
-        const capVal = PIECE_BASE_CP[move.captured.type];
-        const moverVal = PIECE_BASE_CP[move.piece.type];
-        priority += 8_000 + capVal * 4 - moverVal;
-        if (capVal < moverVal && isHexAttackedBy(state, move.to, opp)) {
-          priority -= 8_500 + (moverVal - capVal);
-        }
-      }
-
-      if (move.promotion) {
-        priority += 7_000 + PIECE_BASE_CP[move.promotion] * 2;
-      }
-
-      if (enemyKing && couldMoveGiveCheck(move, enemyKing)) {
-        priority += 1_800;
-      }
-
-      if (!move.captured) {
-        if (notation === killer0) priority += 4_500;
-        else if (notation === killer1) priority += 3_500;
-        const hist = ctx.history.get(notation);
-        if (hist) priority += hist;
-      }
+      const hist = ctx.history.getScore(move);
+      const checkBonus = enemyKing && couldMoveGiveCheck(move, enemyKing) ? 1_800 : 0;
+      const fastDelta = scoreMoveFastIncremental(state, move, phaseCtx);
+      // Clamp quiet move score strictly inside [0, 50_000] to avoid crossing into Killers or Losing Captures
+      orderScore = Math.max(0, Math.min(50_000, 10_000 + hist + checkBonus + fastDelta));
     }
 
-    const fastDelta = scoreMoveFastIncremental(state, move, phaseCtx);
     entries[i] = {
       move,
       notation,
-      orderScore: priority + fastDelta,
+      orderScore,
+      isKiller,
+      isLosingCapture,
     };
   }
 
@@ -202,7 +406,7 @@ function orderPseudoMovesFast(
  */
 function evaluateAlphaBetaHorizonLeaf(
   parentState: GameState,
-  lastMove: Move,
+  lastMove: Move | null,
   leafState: GameState,
   parentInCheck: boolean,
   alpha: number,
@@ -214,27 +418,35 @@ function evaluateAlphaBetaHorizonLeaf(
     return { score: 0, usedQuiescence: false };
   }
 
-  if (needsQuiescenceResolution(parentState, lastMove, leafState, parentInCheck)) {
-    ctx.quiescenceLeavesTriggered++;
-    const qCtx = {
-      nodesVisited: 0,
-      budgetRemaining: ctx.maxQNodesPerLeaf,
-      maxQDepth: ctx.maxQDepth,
-      maxBranch: ctx.maxQBranch,
-      staticEvalWhite: ctx.staticEvalWhite,
-      leafSamples: ctx.leafSamples,
-    };
-    const qScore = quiescenceAlphaBeta(
+  if (lastMove) {
+    const qTarget = getQuiescenceResolutionTarget(
+      parentState,
+      lastMove,
       leafState,
-      alpha,
-      beta,
-      lastMove.to,
-      0,
-      ply,
-      qCtx
+      parentInCheck
     );
-    ctx.nodesVisited += Math.max(0, qCtx.nodesVisited - 1);
-    return { score: qScore, usedQuiescence: true };
+    if (qTarget.needed) {
+      ctx.quiescenceLeavesTriggered++;
+      const qCtx = {
+        nodesVisited: 0,
+        budgetRemaining: ctx.maxQNodesPerLeaf,
+        maxQDepth: ctx.maxQDepth,
+        maxBranch: ctx.maxQBranch,
+        staticEvalWhite: ctx.staticEvalWhite,
+        leafSamples: ctx.leafSamples,
+      };
+      const qScore = quiescenceAlphaBeta(
+        leafState,
+        alpha,
+        beta,
+        qTarget.focusHex,
+        0,
+        ply,
+        qCtx
+      );
+      ctx.nodesVisited += Math.max(0, qCtx.nodesVisited - 1);
+      return { score: qScore, usedQuiescence: true };
+    }
   }
 
   // Quiet non-conflicting horizon leaf: O(1)-early-exit stalemate check + full static evaluation
@@ -255,13 +467,14 @@ function evaluateAlphaBetaHorizonLeaf(
 
 function negamaxAlphaBeta(
   parentState: GameState,
-  lastMove: Move,
+  lastMove: Move | null,
   state: GameState,
   parentInCheck: boolean,
   remainingDepth: number,
   alpha: number,
   beta: number,
   ply: number,
+  allowNullMove: boolean,
   ctx: SearchContext
 ): { score: number; usedQuiescence: boolean } {
   ctx.nodesVisited++;
@@ -283,13 +496,17 @@ function negamaxAlphaBeta(
     );
   }
 
-  const zobristHex = formatZobristHex(computeZobristKey(state));
-  const ttEntry = ctx.tt.get(zobristHex);
+  const isPV = beta - alpha > 1;
+  const zobristKey = computeZobristKey(state);
+  const ttEntry = ctx.tt.probe(zobristKey, ply);
   const origAlpha = alpha;
 
-  if (ttEntry && ttEntry.depth >= remainingDepth) {
-    ctx.ttHits++;
+  // Reuse ttEntry.bestMoveNotation on all nodes (including PV),
+  // but restrict TT score cutoffs strictly to non-PV nodes so PV lines stay accurate.
+  if (!isPV && ttEntry && ttEntry.depth >= remainingDepth) {
     if (ttEntry.flag === 'EXACT') {
+      ctx.tt.recordCutoff();
+      ctx.cutoffs++;
       return { score: ttEntry.score, usedQuiescence: false };
     }
     if (ttEntry.flag === 'LOWER' && ttEntry.score > alpha) {
@@ -298,13 +515,88 @@ function negamaxAlphaBeta(
       beta = ttEntry.score;
     }
     if (alpha >= beta) {
+      ctx.tt.recordCutoff();
       ctx.cutoffs++;
       return { score: ttEntry.score, usedQuiescence: false };
     }
   }
 
-  const pseudo = generatePseudoMovesOrForced(state);
   const inCheck = isKingInCheck(state, state.turn);
+  const forcedPromotions = findForcedDelayedPromotions(state);
+  const hasForcedDelayedPromotion = forcedPromotions.length > 0;
+
+  // Null Move Pruning (NMP):
+  // Checked strictly before move generation/ordering, guarded cheapest-first so PV nodes,
+  // check nodes, consecutive null moves, low-piece endgames, and forced delayed promotions
+  // pay zero static-eval overhead.
+  if (
+    allowNullMove &&
+    !isPV &&
+    remainingDepth >= NMP_MIN_DEPTH &&
+    !inCheck &&
+    !hasForcedDelayedPromotion &&
+    Math.abs(beta) < MATE_BOUND &&
+    !isNmpEndgameZugzwang(state)
+  ) {
+    const sideSign = state.turn === 'w' ? 1 : -1;
+    const staticEval = Math.round(ctx.staticEvalWhite(state) * sideSign);
+    const nmpReduction = computeNullMoveReduction({
+      allowNullMove,
+      isPV,
+      remainingDepth,
+      inCheck,
+      isEndgameZugzwang: false,
+      hasForcedDelayedPromotion,
+      beta,
+      staticEval,
+    });
+
+    if (nmpReduction > 0) {
+      ctx.nmpAttempts++;
+      const nullState = applyNullMove(state);
+      // Clamp nullDepth >= 1 so the opponent always has at least 1 ply to refute hanging pieces
+      const nullDepth = Math.max(1, remainingDepth - 1 - nmpReduction);
+      const nullRes = negamaxAlphaBeta(
+        state,
+        null,
+        nullState,
+        false,
+        nullDepth,
+        -beta,
+        -beta + 1,
+        ply + 1,
+        false, // Strictly forbids two consecutive null moves
+        ctx
+      );
+      const nullScore = -nullRes.score;
+      if (!ctx.aborted && nullScore >= beta) {
+        ctx.nmpCutoffs++;
+        ctx.cutoffs++;
+        // Fail-hard beta return prevents unverified mate scores from propagating or poisoning TT
+        return { score: beta, usedQuiescence: false };
+      }
+    }
+  }
+
+  // Internal Iterative Reductions (IIR):
+  // Applied after NMP (which doesn't depend on move ordering) when no TT hash move exists.
+  // `effectiveDepth` is used consistently for child searches, history updates, and TT storage
+  // (never overstating searched depth), and passed to LMR via `iirApplied` to prevent double reduction.
+  const iirApplied = shouldApplyIir({
+    hasTtMove: Boolean(ttEntry?.bestMoveNotation),
+    remainingDepth,
+    isPV,
+    inCheck,
+    hasForcedDelayedPromotion,
+  });
+  const effectiveDepth = iirApplied ? remainingDepth - 1 : remainingDepth;
+  if (iirApplied) {
+    ctx.iirReductions++;
+  }
+
+  const pseudo = hasForcedDelayedPromotion ? forcedPromotions : generateAllPseudoMoves(state);
+  const opp = opponentOf(state.turn);
+  const enemyKing = findKingHex(state, opp);
   const ordered = orderPseudoMovesFast(
     state,
     pseudo,
@@ -317,6 +609,7 @@ function negamaxAlphaBeta(
   let bestNotation: string | undefined;
   let bestUsedQuiescence = false;
   let legalExpanded = 0;
+  const triedQuiets: Move[] = [];
 
   for (let i = 0; i < ordered.length; i++) {
     if (legalExpanded > 0 && isTimeOrBudgetExceeded(ctx)) break;
@@ -329,6 +622,7 @@ function negamaxAlphaBeta(
     }
 
     legalExpanded++;
+    const isQuietNonPromo = !entry.move.captured && !isPromotionMove(entry.move);
     let childRes: { score: number; usedQuiescence: boolean };
 
     if (legalExpanded === 1) {
@@ -337,42 +631,105 @@ function negamaxAlphaBeta(
         entry.move,
         nextState,
         inCheck,
-        remainingDepth - 1,
+        effectiveDepth - 1,
         -beta,
         -alpha,
         ply + 1,
+        true,
         ctx
       );
       childRes = { score: -res.score, usedQuiescence: res.usedQuiescence };
     } else {
-      // Principal Variation Search (PVS)
-      const nullRes = negamaxAlphaBeta(
-        state,
-        entry.move,
-        nextState,
+      // 3-Stage PVS + LMR Waterfall:
+      //   2a) Reduced-depth zero-window search ONLY when R > 0
+      //   2b) Full-depth zero-window search (if LMR skipped, R === 0, or LMR beat alpha)
+      //   2c) Full-depth full-window re-search (automatically only on PV nodes)
+      const givesCheck =
+        enemyKing !== null && couldMoveGiveCheck(entry.move, enemyKing)
+          ? isKingInCheck(nextState, opp)
+          : false;
+
+      const lmrBaseParams = {
+        isPV,
+        remainingDepth: effectiveDepth,
+        legalExpanded,
         inCheck,
-        remainingDepth - 1,
-        -alpha - 1,
-        -alpha,
-        ply + 1,
-        ctx
-      );
-      const probeScore = -nullRes.score;
-      if (probeScore > alpha && probeScore < beta && !ctx.aborted) {
-        const fullRes = negamaxAlphaBeta(
+        givesCheck,
+        isCapture: Boolean(entry.move.captured),
+        isLosingCapture: entry.isLosingCapture,
+        isPromotion: isPromotionMove(entry.move),
+        isKiller: entry.isKiller,
+        historyScore: ctx.history.getScore(entry.move),
+      };
+      const reduction = computeLmrReduction({
+        ...lmrBaseParams,
+        iirApplied,
+      });
+      if (iirApplied && computeLmrReduction(lmrBaseParams) > reduction) {
+        ctx.lmrDampenedByIir++;
+      }
+
+      let runFullZeroWindow = true;
+      let probeRes: { score: number; usedQuiescence: boolean } | null = null;
+      let probeScore = -INF;
+
+      if (reduction > 0) {
+        ctx.lmrReductions++;
+        const lmrRes = negamaxAlphaBeta(
           state,
           entry.move,
           nextState,
           inCheck,
-          remainingDepth - 1,
-          -beta,
+          effectiveDepth - 1 - reduction,
+          -alpha - 1,
           -alpha,
           ply + 1,
+          true,
           ctx
         );
-        childRes = { score: -fullRes.score, usedQuiescence: fullRes.usedQuiescence };
+        probeRes = lmrRes;
+        probeScore = -lmrRes.score;
+        runFullZeroWindow = probeScore > alpha && !ctx.aborted;
+        if (runFullZeroWindow) {
+          ctx.lmrResearches++;
+        }
+      }
+
+      if (runFullZeroWindow) {
+        const nullRes = negamaxAlphaBeta(
+          state,
+          entry.move,
+          nextState,
+          inCheck,
+          effectiveDepth - 1,
+          -alpha - 1,
+          -alpha,
+          ply + 1,
+          true,
+          ctx
+        );
+        probeRes = nullRes;
+        probeScore = -nullRes.score;
+
+        if (probeScore > alpha && probeScore < beta && !ctx.aborted) {
+          const fullRes = negamaxAlphaBeta(
+            state,
+            entry.move,
+            nextState,
+            inCheck,
+            effectiveDepth - 1,
+            -beta,
+            -alpha,
+            ply + 1,
+            true,
+            ctx
+          );
+          childRes = { score: -fullRes.score, usedQuiescence: fullRes.usedQuiescence };
+        } else {
+          childRes = { score: probeScore, usedQuiescence: nullRes.usedQuiescence };
+        }
       } else {
-        childRes = { score: probeScore, usedQuiescence: nullRes.usedQuiescence };
+        childRes = { score: probeScore, usedQuiescence: probeRes!.usedQuiescence };
       }
     }
 
@@ -388,17 +745,23 @@ function negamaxAlphaBeta(
 
     if (alpha >= beta) {
       ctx.cutoffs++;
-      if (!entry.move.captured) {
+      if (isQuietNonPromo) {
         recordKiller(ctx, ply, entry.notation);
-        recordHistory(ctx, entry.notation, remainingDepth);
+        ctx.history.recordCutoffBatch(entry.move, triedQuiets, effectiveDepth);
       }
       break;
+    }
+
+    if (isQuietNonPromo) {
+      triedQuiets.push(entry.move);
     }
   }
 
   if (legalExpanded === 0 && !ctx.aborted) {
+    const terminalScore = inCheck ? -MATE_SCORE + ply * MATE_PLY_STEP : -500 + ply * 5;
+    ctx.tt.store(zobristKey, effectiveDepth, terminalScore, 'EXACT', undefined, ply);
     return {
-      score: inCheck ? -MATE_SCORE + ply * 10 : -500 + ply * 5,
+      score: terminalScore,
       usedQuiescence: false,
     };
   }
@@ -406,12 +769,7 @@ function negamaxAlphaBeta(
   if (!ctx.aborted && bestScore > -INF) {
     const flag: TTFlag =
       bestScore <= origAlpha ? 'UPPER' : bestScore >= beta ? 'LOWER' : 'EXACT';
-    ctx.tt.set(zobristHex, {
-      depth: remainingDepth,
-      score: bestScore,
-      flag,
-      bestMoveNotation: bestNotation,
-    });
+    ctx.tt.store(zobristKey, effectiveDepth, bestScore, flag, bestNotation, ply);
   }
 
   return { score: bestScore, usedQuiescence: bestUsedQuiescence };
@@ -438,15 +796,34 @@ export async function searchAlphaBetaWithQuiescence(
   const maxQBranch = options?.maxQBranch ?? 4;
   const maxQNodesPerLeaf = options?.maxQNodesPerLeaf ?? 20;
 
+  const tt = options?.tt ?? new TranspositionTable();
+  tt.beginSearch(evaluator.weightsVersion);
+
+  const history = options?.history ?? new HistoryTable();
+  if (options?.history) {
+    history.age();
+  }
+
   const legalMoves = generateAllLegalMoves(rootState);
   if (legalMoves.length === 0) {
+    const ttStats = tt.getStats();
     return {
       rankedMoves: [],
       completedDepth: 0,
       nodesVisited: 0,
       quiescenceLeavesTriggered: 0,
       quietLeavesEvaluated: 0,
-      ttHits: 0,
+      ttHits: ttStats.hits,
+      ttStores: ttStats.stores,
+      ttCollisions: ttStats.collisions,
+      ttFillPermille: ttStats.fillPermille,
+      ttGeneration: ttStats.generation,
+      lmrReductions: 0,
+      lmrResearches: 0,
+      iirReductions: 0,
+      lmrDampenedByIir: 0,
+      nmpAttempts: 0,
+      nmpCutoffs: 0,
       cutoffs: 0,
       elapsedMs: 0,
     };
@@ -464,20 +841,32 @@ export async function searchAlphaBetaWithQuiescence(
     maxQBranch,
     maxQNodesPerLeaf,
     staticEvalWhite,
-    tt: new Map<string, TTEntry>(),
+    tt,
     killers: Array.from({ length: maxDepth + 8 }, () => [null, null]),
-    history: new Map<string, number>(),
+    history,
     leafSamples: [],
     nodesVisited: 0,
     quiescenceLeavesTriggered: 0,
     quietLeavesEvaluated: 0,
-    ttHits: 0,
+    lmrReductions: 0,
+    lmrResearches: 0,
+    iirReductions: 0,
+    lmrDampenedByIir: 0,
+    nmpAttempts: 0,
+    nmpCutoffs: 0,
     cutoffs: 0,
     aborted: false,
   };
 
   const rootInCheck = isKingInCheck(rootState, rootState.turn);
-  const orderedPseudoRoot = orderPseudoMovesFast(rootState, legalMoves, 0, undefined, ctx);
+  const rootTtEntry = tt.probe(computeZobristKey(rootState), 0);
+  const orderedPseudoRoot = orderPseudoMovesFast(
+    rootState,
+    legalMoves,
+    0,
+    rootTtEntry?.bestMoveNotation,
+    ctx
+  );
   let orderedRoot: OrderedRootMove[] = orderedPseudoRoot.map((o) => ({
     move: o.move,
     notation: o.notation,
@@ -519,6 +908,7 @@ export async function searchAlphaBetaWithQuiescence(
           -INF,
           INF,
           1,
+          true,
           ctx
         );
         score = -res.score;
@@ -534,6 +924,7 @@ export async function searchAlphaBetaWithQuiescence(
           -beta,
           -alpha,
           1,
+          true,
           ctx
         );
         score = -res.score;
@@ -549,6 +940,7 @@ export async function searchAlphaBetaWithQuiescence(
           -alpha - 1,
           -alpha,
           1,
+          true,
           ctx
         );
         const probeScore = -probe.score;
@@ -562,15 +954,18 @@ export async function searchAlphaBetaWithQuiescence(
             -beta,
             -alpha,
             1,
+            true,
             ctx
           );
           score = -full.score;
           usedQuiescence = full.usedQuiescence;
           raisedAlpha = score > alpha;
         } else {
-          // Move failed low against current alpha: preserve accurate prior-depth estimate below alpha
+          // Move failed low against current alpha: tighten upper bound so newly found blunders
+          // never stay masked behind a stale higher prior-depth score.
           const prev = prevScoreByNotation.get(entry.notation);
-          score = prev !== undefined ? Math.min(prev, alpha - 1) : Math.min(probeScore, alpha - 1);
+          const upperBound = Math.min(probeScore, alpha - 1);
+          score = prev !== undefined ? Math.min(prev, upperBound) : upperBound;
           usedQuiescence = probe.usedQuiescence;
         }
       }
@@ -609,6 +1004,17 @@ export async function searchAlphaBetaWithQuiescence(
       latestCompletedCandidates = iterationResults;
       completedDepth = depth;
 
+      if (iterationResults.length > 0) {
+        tt.store(
+          computeZobristKey(rootState),
+          depth,
+          iterationResults[0].scoreCentipawns,
+          'EXACT',
+          pvNotation ?? iterationResults[0].notation,
+          0
+        );
+      }
+
       prevScoreByNotation.clear();
       for (const r of iterationResults) {
         prevScoreByNotation.set(r.notation, r.scoreCentipawns);
@@ -642,13 +1048,25 @@ export async function searchAlphaBetaWithQuiescence(
     await evaluator.evaluateBatch(ctx.leafSamples);
   }
 
+  const ttStats = tt.getStats();
+
   return {
     rankedMoves: latestCompletedCandidates,
     completedDepth,
     nodesVisited: ctx.nodesVisited,
     quiescenceLeavesTriggered: ctx.quiescenceLeavesTriggered,
     quietLeavesEvaluated: ctx.quietLeavesEvaluated,
-    ttHits: ctx.ttHits,
+    ttHits: ttStats.hits,
+    ttStores: ttStats.stores,
+    ttCollisions: ttStats.collisions,
+    ttFillPermille: ttStats.fillPermille,
+    ttGeneration: ttStats.generation,
+    lmrReductions: ctx.lmrReductions,
+    lmrResearches: ctx.lmrResearches,
+    iirReductions: ctx.iirReductions,
+    lmrDampenedByIir: ctx.lmrDampenedByIir,
+    nmpAttempts: ctx.nmpAttempts,
+    nmpCutoffs: ctx.nmpCutoffs,
     cutoffs: ctx.cutoffs,
     elapsedMs: Math.round(nowMs() - startMs),
   };
