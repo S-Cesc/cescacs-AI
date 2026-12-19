@@ -5,6 +5,7 @@ import customUiMarkdown from '../../docs/custom-ui.md?raw';
 import emailAndGamesMarkdown from '../../docs/email-and-games.md?raw';
 import explorationSandboxMarkdown from '../../docs/exploration-sandbox.md?raw';
 import heuristicsMarkdown from '../../docs/heuristics-and-learning.md?raw';
+import mlPipelineMarkdown from '../../docs/ml-pipeline-guide.md?raw';
 import networkingMarkdown from '../../docs/networking.md?raw';
 import notationMarkdown from '../../docs/notation.md?raw';
 import openingsEndgamesMarkdown from '../../docs/openings-and-endgames.md?raw';
@@ -18,6 +19,7 @@ type DocTab =
   | 'email-games'
   | 'cuda'
   | 'heuristics'
+  | 'ml-pipeline'
   | 'openings-endgames'
   | 'custom-ui';
 
@@ -29,6 +31,7 @@ const DOC_MAP: Record<DocTab, { filename: string; content: string }> = {
   'email-games': { filename: 'email-and-games.md', content: emailAndGamesMarkdown },
   cuda: { filename: 'cuda-infrastructure.md', content: cudaInfraMarkdown },
   heuristics: { filename: 'heuristics-and-learning.md', content: heuristicsMarkdown },
+  'ml-pipeline': { filename: 'ml-pipeline-guide.md', content: mlPipelineMarkdown },
   'openings-endgames': {
     filename: 'openings-and-endgames.md',
     content: openingsEndgamesMarkdown,
@@ -78,6 +81,7 @@ export const NotationDocsViewer: React.FC = () => {
                 ['email-games', 'docs/email-and-games.md'],
                 ['cuda', 'docs/cuda-infrastructure.md'],
                 ['heuristics', 'docs/heuristics-and-learning.md'],
+                ['ml-pipeline', 'docs/ml-pipeline-guide.md'],
                 ['openings-endgames', 'docs/openings-and-endgames.md'],
                 ['custom-ui', 'docs/custom-ui.md'],
               ] as const

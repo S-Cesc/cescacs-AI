@@ -159,6 +159,7 @@ cescacs/
 │   ├── email-and-games.md     # Email moves, custom initial setup, .pdtl & game archive formats
 │   ├── cuda-infrastructure.md # CUDA SoA binary protocol, GPU kernel & NUMA deployment guide
 │   ├── heuristics-and-learning.md # Heuristic weights management, initial values & self-learning
+│   ├── ml-pipeline-guide.md   # Step-by-step guide (Catalan) to run the ML training pipeline
 │   ├── openings-and-endgames.md # Opening book, Zobrist transpositions & endgame tablebases
 │   └── custom-ui.md           # Human developer guide for replacing the prototype UI
 ├── cuda/                      # Native C++17 / CUDA evaluation server & kernel

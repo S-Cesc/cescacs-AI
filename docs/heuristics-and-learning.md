@@ -125,3 +125,5 @@ L'entrenament de nous pesos s'executa en un **driver headless** (Capa 4) sobre C
 2. **Etapa B — TD-Leaf($\lambda$)**: ajusta els pesos comparant l'avaluació estàtica amb cerques Alfa-Beta/Quiescence profundes.
 3. **Etapa C — NNUE / Xarxa valor-política (Opcional)**: entrena xarxes d'entrades esparses `(piece_type, color, ctl_hex_id[0..168])` en GPU.
 4. **Porta de promoció (SPRT Arena)**: els nous pesos només substitueixen la versió vigent si superen un test estadístic **SPRT** (*Sequential Probability Ratio Test*).
+
+Per a la guia pràctica pas a pas d'instal·lació, compilació CUDA/NUMA, generació de *self-play*, fórmula Texel, TD-Leaf($\lambda$), SPRT i desplegament de pesos, consulta **`docs/ml-pipeline-guide.md`**.
