@@ -685,3 +685,51 @@ Worked for 3min 27s
 - Wire Quiescence Search and update docsListo
 
 S'han actualitzat els heurístics (versió weights-v3-king-court-pin-qsearch) tant al motor CPU de referència com al protocol binari CUDA CESC SoA v2, incorporant la mobilitat segura del Rei (kingMobilityWeight), el domini de la pròpia cort (line <= 8 per a Blanques i line >= 20 per a Negres) i la detecció de peces clavades relatives (softPinPenaltyWeight), que descompta de la mobilitat les jugades que descobreixen una peça superior indefensa o atacable per una peça rival de menor valor. A més, s'ha integrat una Quiescence Search per lots tant a l'avaluador principal com al tauler d'exploració perquè tota captura d'una peça defensada es resolgui fins a una posició tranquil·la abans de puntuar-la. Tots els valors inicials, fórmules i formats actualitzats han quedat documentats a docs/heuristics-and-learning.md, docs/cuda-infrastructure.md i context.md.
+
+---
+
+<mark>He observat que sovint la jugada que el prototipus recomana produeix la captura d'una peça, però el valor de la peça capturada és inferior a la peça que realitza la captura. Sovint resulta que la peça capturada hi era defençada, i la peça que realitza la captura és capturada, resultant sent una jugada perjudicial. Per què es dona aquesta anomalia?</mark>
+
+ Gemini 4 Hydrogen
+Ran for 10min 40s
+Worked for 10min 44s
+Thought for 2min 17s
+Searched project
+Read 8 files
+Edited 8 files
+
+- Diagnose anomaly root causesListo
+- Fix parity bias and Quiescence budgetingListo
+- Verify build and move recommendationsListo
+<mark>(Tot i que no ha quedat constància, durant l'execució em va sorprendre que deia haver fet avaluacions de 16 plies, que és una profunditat de 8 jugades de cada jugador, i C'escacs va ser dissenyat per tenir un arbre d'exploració costós; és clar, que el cas quiescence sempre admet la profunditat amb més facilitat)</mark>
+
+L'anomalia es devia principalment a un biaix de paritat de torn en el càlcul de la mobilitat d'uns ~350 centipeons, combinat amb dos problemes addicionals en la cerca tàctica:
+
+1. **Biaix de paritat de torn en la mobilitat (~350 cp)**: L'avaluador només sumava la mobilitat del jugador que tenia el torn a la fulla avaluada. Una jugada tranquil·la avaluada a 1 ply deixava el torn al rival (penalitzant la puntuació amb uns ~-175 cp), mentre que una captura defensada resolta per la Quiescence Search a 2 plies (després de la recaptura) tornava el torn al jugador inicial (sumant-li ~+175 cp). Aquesta diferència artificial feia que captures perdedores de 100 a 300 cp semblessin millors que jugades segures.
+
+2. **Esgotament del pressupost compartit de Quiescence**: El límit global de fulles per petició es podia esgotar amb les primeres captures de la llista; quan arribava el torn d'una captura defensada posterior, l'arbre es tallava a profunditat 0 i es retornava el valor de la captura sense la recaptura del defensor.
+
+3. **Moviments no de captura a hexàgons atacats**: Les jugades sense captura que deixaven la peça indefensa sota atac directe s'avaluaven sense Quiescence Search i obtenien bonificacions de centre o mobilitat irreals abans de ser capturades al torn següent.
+
+Això ja ha quedat corregit: la mobilitat ara s'avalua de forma simètrica (blanques - negres) tant a la CPU com al nucli CUDA SoA v2, cada moviment tàctic té el seu propi pressupost independent a la Quiescence Search perquè cap recaptura immediata quedi tallada, i els moviments que deixen una peça indefensa en un hexàgon atacat també passen per resolució tàctica.
+
+<mark>La búsqueda en profunditat de Quiescence s'ha de produir no només per les captures, també, i sobretot, en cas d'escac (amenaça al rei). Es fa així?</mark>Gemini 4 Hydrogen
+Ran for 2min 8s
+
+Fins ara **no es feia així**: la Quiescence Search només s'activava per captures defensades o moviments que deixaven una peça indefensa sota atac, sense estendre els escacs ni prohibir el stand-pat quan el rei estava amenaçat.
+
+Ho acabem d'actualitzar perquè els escacs tinguin prioritat completa dins la cerca en profunditat:
+
+- **Activació per escac**: qualsevol jugada que fa escac al rei rival (encara que sigui sense captura) i totes les respostes quan el jugador al torn ja es troba en escac entren directament a la Quiescence Search.
+
+- **Prohibició de stand-pat en escac i extensió**: quan un node té el rei en escac, no pot aturar-se en l'avaluació estàtica; s'expandeixen obligatòriament les evasius legals (captures, contraescacs, escapades del rei i bloquejos segurs) amb un ply addicional d'extensió i detecció immediata d'escac i mat.
+
+- **Escacs dins l'arbre tàctic**: els primers nivells de la cerca també exploren jugades d'escac directe o a la descoberta juntament amb les recaptures i promocions.
+
+<mark>Ha quedat documentada la Quiescence Search?</mark>Gemini 4 Hydrogen
+Ran for 22s
+
+Sí, la **Quiescence Search** (incloent-hi l'activació per escacs, la prohibició de stand-pat amb el rei en escac, l'extensió d'escac, les captures defensades, els moviments sense defensa sota atac i el pressupost per jugada) ha quedat documentada a docs/heuristics-and-learning.md (secció 3.4) i resumida a context.md i README.md.
+
+També la pots consultar, copiar o descarregar directament des de la interfície web a les pestanyes Docs (apartat heuristics-and-learning.md) i Context Spec.
+
