@@ -1,3 +1,4 @@
+import { FIFTY_MOVE_HALFCLOCK } from '../core/drawRules';
 import { assessMcCooeyEndgame } from '../core/endgameKnowledge';
 import { GameState, Move, opponentOf } from '../core/gameState';
 import {
@@ -45,6 +46,8 @@ export interface AlphaBetaSearchOptions {
   readonly maxQNodesPerLeaf?: number;
   readonly tt?: TranspositionTable;
   readonly history?: HistoryTable;
+  /** Canonical 64-bit Zobrist keys `[initialKey, ..., rootKey]` for official repetition detection. */
+  readonly positionHistoryKeys?: readonly bigint[];
 }
 
 export interface AlphaBetaSearchResult {
@@ -58,6 +61,9 @@ export interface AlphaBetaSearchResult {
   readonly ttCollisions: number;
   readonly ttFillPermille: number;
   readonly ttGeneration: number;
+  readonly ttStoresSkippedForPathDep: number;
+  readonly repetitionDrawsDetected: number;
+  readonly halfmoveDrawsDetected: number;
   readonly lmrReductions: number;
   readonly lmrResearches: number;
   readonly iirReductions: number;
@@ -83,6 +89,12 @@ interface OrderedRootMove {
   readonly orderScore: number;
 }
 
+interface SearchNodeResult {
+  readonly score: number;
+  readonly usedQuiescence: boolean;
+  readonly hasPathDependency: boolean;
+}
+
 interface SearchContext {
   readonly startMs: number;
   readonly timeBudgetMs: number;
@@ -94,10 +106,15 @@ interface SearchContext {
   readonly tt: TranspositionTable;
   readonly killers: [string | null, string | null][];
   readonly history: HistoryTable;
+  readonly repetitionStack: bigint[];
+  readonly rootStackIdx: number;
   readonly leafSamples: GameState[];
   nodesVisited: number;
   quiescenceLeavesTriggered: number;
   quietLeavesEvaluated: number;
+  ttStoresSkippedForPathDep: number;
+  repetitionDrawsDetected: number;
+  halfmoveDrawsDetected: number;
   lmrReductions: number;
   lmrResearches: number;
   iirReductions: number;
@@ -465,6 +482,35 @@ function evaluateAlphaBetaHorizonLeaf(
   };
 }
 
+/**
+ * Detects whether the current position (assumed already pushed at the top of `ctx.repetitionStack`)
+ * is a repetition draw:
+ * - 2-fold repetition within the current search path (index >= `rootStackIdx`), OR
+ * - 3-fold repetition overall across game history + search path.
+ * Only walks backwards within `halfmoveClock` plies and steps by 2 (same side to move).
+ */
+function isSearchRepetitionHit(
+  zobristKey: bigint,
+  halfmoveClock: number,
+  ctx: SearchContext
+): boolean {
+  const stack = ctx.repetitionStack;
+  const len = stack.length;
+  if (len < 3) return false;
+
+  const minIdx = Math.max(0, len - 1 - Math.max(0, halfmoveClock));
+  let priorMatches = 0;
+  for (let i = len - 3; i >= minIdx; i -= 2) {
+    if (stack[i] === zobristKey) {
+      priorMatches++;
+      if (i >= ctx.rootStackIdx || priorMatches >= 2) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function negamaxAlphaBeta(
   parentState: GameState,
   lastMove: Move | null,
@@ -475,16 +521,37 @@ function negamaxAlphaBeta(
   beta: number,
   ply: number,
   allowNullMove: boolean,
-  ctx: SearchContext
-): { score: number; usedQuiescence: boolean } {
+  ctx: SearchContext,
+  nodeKey?: bigint
+): SearchNodeResult {
   ctx.nodesVisited++;
 
   if (assessMcCooeyEndgame(state).isStrictInsufficientMaterial) {
-    return { score: 0, usedQuiescence: false };
+    return { score: 0, usedQuiescence: false, hasPathDependency: false };
+  }
+
+  const zobristKey = nodeKey ?? computeZobristKey(state);
+  const isDirectNullMoveNode = lastMove === null && ply > 0;
+
+  // Path-dependent draw detection BEFORE TT probe and horizon leaf evaluation:
+  // Scores from repetition or halfmoveClock >= 100 MUST NEVER read or pollute the TT.
+  // Checkmate and stalemate always take priority over draw rules.
+  if (ply > 0 && !isDirectNullMoveNode) {
+    if (isSearchRepetitionHit(zobristKey, state.halfmoveClock, ctx)) {
+      if (hasAnyLegalMove(state)) {
+        ctx.repetitionDrawsDetected++;
+        return { score: 0, usedQuiescence: false, hasPathDependency: true };
+      }
+    } else if (state.halfmoveClock >= FIFTY_MOVE_HALFCLOCK) {
+      if (hasAnyLegalMove(state)) {
+        ctx.halfmoveDrawsDetected++;
+        return { score: 0, usedQuiescence: false, hasPathDependency: true };
+      }
+    }
   }
 
   if (remainingDepth <= 0 || isTimeOrBudgetExceeded(ctx)) {
-    return evaluateAlphaBetaHorizonLeaf(
+    const leaf = evaluateAlphaBetaHorizonLeaf(
       parentState,
       lastMove,
       state,
@@ -494,10 +561,10 @@ function negamaxAlphaBeta(
       ply,
       ctx
     );
+    return { ...leaf, hasPathDependency: false };
   }
 
   const isPV = beta - alpha > 1;
-  const zobristKey = computeZobristKey(state);
   const ttEntry = ctx.tt.probe(zobristKey, ply);
   const origAlpha = alpha;
 
@@ -507,7 +574,7 @@ function negamaxAlphaBeta(
     if (ttEntry.flag === 'EXACT') {
       ctx.tt.recordCutoff();
       ctx.cutoffs++;
-      return { score: ttEntry.score, usedQuiescence: false };
+      return { score: ttEntry.score, usedQuiescence: false, hasPathDependency: false };
     }
     if (ttEntry.flag === 'LOWER' && ttEntry.score > alpha) {
       alpha = ttEntry.score;
@@ -517,7 +584,7 @@ function negamaxAlphaBeta(
     if (alpha >= beta) {
       ctx.tt.recordCutoff();
       ctx.cutoffs++;
-      return { score: ttEntry.score, usedQuiescence: false };
+      return { score: ttEntry.score, usedQuiescence: false, hasPathDependency: false };
     }
   }
 
@@ -554,26 +621,35 @@ function negamaxAlphaBeta(
     if (nmpReduction > 0) {
       ctx.nmpAttempts++;
       const nullState = applyNullMove(state);
+      const nullKey = computeZobristKey(nullState);
       // Clamp nullDepth >= 1 so the opponent always has at least 1 ply to refute hanging pieces
       const nullDepth = Math.max(1, remainingDepth - 1 - nmpReduction);
-      const nullRes = negamaxAlphaBeta(
-        state,
-        null,
-        nullState,
-        false,
-        nullDepth,
-        -beta,
-        -beta + 1,
-        ply + 1,
-        false, // Strictly forbids two consecutive null moves
-        ctx
-      );
+      ctx.repetitionStack.push(nullKey);
+      let nullRes: SearchNodeResult;
+      try {
+        nullRes = negamaxAlphaBeta(
+          state,
+          null,
+          nullState,
+          false,
+          nullDepth,
+          -beta,
+          -beta + 1,
+          ply + 1,
+          false, // Strictly forbids two consecutive null moves
+          ctx,
+          nullKey
+        );
+      } finally {
+        ctx.repetitionStack.pop();
+      }
       const nullScore = -nullRes.score;
-      if (!ctx.aborted && nullScore >= beta) {
+      // Do not accept a null-move cutoff if the refutation subtree depended on repetition/halfmove
+      if (!ctx.aborted && !nullRes.hasPathDependency && nullScore >= beta) {
         ctx.nmpCutoffs++;
         ctx.cutoffs++;
         // Fail-hard beta return prevents unverified mate scores from propagating or poisoning TT
-        return { score: beta, usedQuiescence: false };
+        return { score: beta, usedQuiescence: false, hasPathDependency: false };
       }
     }
   }
@@ -608,6 +684,8 @@ function negamaxAlphaBeta(
   let bestScore = -INF;
   let bestNotation: string | undefined;
   let bestUsedQuiescence = false;
+  let bestHasPathDep = false;
+  let anyChildHasPathDep = false;
   let legalExpanded = 0;
   const triedQuiets: Move[] = [];
 
@@ -623,120 +701,154 @@ function negamaxAlphaBeta(
 
     legalExpanded++;
     const isQuietNonPromo = !entry.move.captured && !isPromotionMove(entry.move);
-    let childRes: { score: number; usedQuiescence: boolean };
+    const childKey = computeZobristKey(nextState);
+    let childRes: SearchNodeResult;
 
-    if (legalExpanded === 1) {
-      const res = negamaxAlphaBeta(
-        state,
-        entry.move,
-        nextState,
-        inCheck,
-        effectiveDepth - 1,
-        -beta,
-        -alpha,
-        ply + 1,
-        true,
-        ctx
-      );
-      childRes = { score: -res.score, usedQuiescence: res.usedQuiescence };
-    } else {
-      // 3-Stage PVS + LMR Waterfall:
-      //   2a) Reduced-depth zero-window search ONLY when R > 0
-      //   2b) Full-depth zero-window search (if LMR skipped, R === 0, or LMR beat alpha)
-      //   2c) Full-depth full-window re-search (automatically only on PV nodes)
-      const givesCheck =
-        enemyKing !== null && couldMoveGiveCheck(entry.move, enemyKing)
-          ? isKingInCheck(nextState, opp)
-          : false;
-
-      const lmrBaseParams = {
-        isPV,
-        remainingDepth: effectiveDepth,
-        legalExpanded,
-        inCheck,
-        givesCheck,
-        isCapture: Boolean(entry.move.captured),
-        isLosingCapture: entry.isLosingCapture,
-        isPromotion: isPromotionMove(entry.move),
-        isKiller: entry.isKiller,
-        historyScore: ctx.history.getScore(entry.move),
-      };
-      const reduction = computeLmrReduction({
-        ...lmrBaseParams,
-        iirApplied,
-      });
-      if (iirApplied && computeLmrReduction(lmrBaseParams) > reduction) {
-        ctx.lmrDampenedByIir++;
-      }
-
-      let runFullZeroWindow = true;
-      let probeRes: { score: number; usedQuiescence: boolean } | null = null;
-      let probeScore = -INF;
-
-      if (reduction > 0) {
-        ctx.lmrReductions++;
-        const lmrRes = negamaxAlphaBeta(
-          state,
-          entry.move,
-          nextState,
-          inCheck,
-          effectiveDepth - 1 - reduction,
-          -alpha - 1,
-          -alpha,
-          ply + 1,
-          true,
-          ctx
-        );
-        probeRes = lmrRes;
-        probeScore = -lmrRes.score;
-        runFullZeroWindow = probeScore > alpha && !ctx.aborted;
-        if (runFullZeroWindow) {
-          ctx.lmrResearches++;
-        }
-      }
-
-      if (runFullZeroWindow) {
-        const nullRes = negamaxAlphaBeta(
+    ctx.repetitionStack.push(childKey);
+    try {
+      if (legalExpanded === 1) {
+        const res = negamaxAlphaBeta(
           state,
           entry.move,
           nextState,
           inCheck,
           effectiveDepth - 1,
-          -alpha - 1,
+          -beta,
           -alpha,
           ply + 1,
           true,
-          ctx
+          ctx,
+          childKey
         );
-        probeRes = nullRes;
-        probeScore = -nullRes.score;
+        childRes = {
+          score: -res.score,
+          usedQuiescence: res.usedQuiescence,
+          hasPathDependency: res.hasPathDependency,
+        };
+      } else {
+        // 3-Stage PVS + LMR Waterfall:
+        //   2a) Reduced-depth zero-window search ONLY when R > 0
+        //   2b) Full-depth zero-window search (if LMR skipped, R === 0, or LMR beat alpha)
+        //   2c) Full-depth full-window re-search (automatically only on PV nodes)
+        const givesCheck =
+          enemyKing !== null && couldMoveGiveCheck(entry.move, enemyKing)
+            ? isKingInCheck(nextState, opp)
+            : false;
 
-        if (probeScore > alpha && probeScore < beta && !ctx.aborted) {
-          const fullRes = negamaxAlphaBeta(
+        const lmrBaseParams = {
+          isPV,
+          remainingDepth: effectiveDepth,
+          legalExpanded,
+          inCheck,
+          givesCheck,
+          isCapture: Boolean(entry.move.captured),
+          isLosingCapture: entry.isLosingCapture,
+          isPromotion: isPromotionMove(entry.move),
+          isKiller: entry.isKiller,
+          historyScore: ctx.history.getScore(entry.move),
+        };
+        const reduction = computeLmrReduction({
+          ...lmrBaseParams,
+          iirApplied,
+        });
+        if (iirApplied && computeLmrReduction(lmrBaseParams) > reduction) {
+          ctx.lmrDampenedByIir++;
+        }
+
+        let runFullZeroWindow = true;
+        let probeRes: SearchNodeResult | null = null;
+        let probeScore = -INF;
+        let movePathDep = false;
+
+        if (reduction > 0) {
+          ctx.lmrReductions++;
+          const lmrRes = negamaxAlphaBeta(
+            state,
+            entry.move,
+            nextState,
+            inCheck,
+            effectiveDepth - 1 - reduction,
+            -alpha - 1,
+            -alpha,
+            ply + 1,
+            true,
+            ctx,
+            childKey
+          );
+          probeRes = lmrRes;
+          probeScore = -lmrRes.score;
+          movePathDep = lmrRes.hasPathDependency;
+          runFullZeroWindow = probeScore > alpha && !ctx.aborted;
+          if (runFullZeroWindow) {
+            ctx.lmrResearches++;
+          }
+        }
+
+        if (runFullZeroWindow) {
+          const nullRes = negamaxAlphaBeta(
             state,
             entry.move,
             nextState,
             inCheck,
             effectiveDepth - 1,
-            -beta,
+            -alpha - 1,
             -alpha,
             ply + 1,
             true,
-            ctx
+            ctx,
+            childKey
           );
-          childRes = { score: -fullRes.score, usedQuiescence: fullRes.usedQuiescence };
+          probeRes = nullRes;
+          probeScore = -nullRes.score;
+          movePathDep = movePathDep || nullRes.hasPathDependency;
+
+          if (probeScore > alpha && probeScore < beta && !ctx.aborted) {
+            const fullRes = negamaxAlphaBeta(
+              state,
+              entry.move,
+              nextState,
+              inCheck,
+              effectiveDepth - 1,
+              -beta,
+              -alpha,
+              ply + 1,
+              true,
+              ctx,
+              childKey
+            );
+            childRes = {
+              score: -fullRes.score,
+              usedQuiescence: fullRes.usedQuiescence,
+              hasPathDependency: fullRes.hasPathDependency,
+            };
+          } else {
+            childRes = {
+              score: probeScore,
+              usedQuiescence: nullRes.usedQuiescence,
+              hasPathDependency: movePathDep,
+            };
+          }
         } else {
-          childRes = { score: probeScore, usedQuiescence: nullRes.usedQuiescence };
+          childRes = {
+            score: probeScore,
+            usedQuiescence: probeRes!.usedQuiescence,
+            hasPathDependency: movePathDep,
+          };
         }
-      } else {
-        childRes = { score: probeScore, usedQuiescence: probeRes!.usedQuiescence };
       }
+    } finally {
+      ctx.repetitionStack.pop();
+    }
+
+    if (childRes.hasPathDependency) {
+      anyChildHasPathDep = true;
     }
 
     if (childRes.score > bestScore) {
       bestScore = childRes.score;
       bestNotation = entry.notation;
       bestUsedQuiescence = childRes.usedQuiescence;
+      bestHasPathDep = childRes.hasPathDependency;
     }
 
     if (childRes.score > alpha) {
@@ -763,16 +875,34 @@ function negamaxAlphaBeta(
     return {
       score: terminalScore,
       usedQuiescence: false,
+      hasPathDependency: false,
     };
   }
 
   if (!ctx.aborted && bestScore > -INF) {
     const flag: TTFlag =
       bestScore <= origAlpha ? 'UPPER' : bestScore >= beta ? 'LOWER' : 'EXACT';
-    ctx.tt.store(zobristKey, effectiveDepth, bestScore, flag, bestNotation, ply);
+    // TT safety:
+    // - LOWER bound depends only on the cutoff move (`bestHasPathDep`).
+    // - EXACT and UPPER bounds depend on every evaluated sibling (`anyChildHasPathDep`).
+    const isPathDependent = flag === 'LOWER' ? bestHasPathDep : anyChildHasPathDep;
+    if (isPathDependent) {
+      ctx.ttStoresSkippedForPathDep++;
+    } else {
+      ctx.tt.store(zobristKey, effectiveDepth, bestScore, flag, bestNotation, ply);
+    }
+    return {
+      score: bestScore,
+      usedQuiescence: bestUsedQuiescence,
+      hasPathDependency: isPathDependent,
+    };
   }
 
-  return { score: bestScore, usedQuiescence: bestUsedQuiescence };
+  return {
+    score: bestScore,
+    usedQuiescence: bestUsedQuiescence,
+    hasPathDependency: anyChildHasPathDep,
+  };
 }
 
 /**
@@ -818,6 +948,9 @@ export async function searchAlphaBetaWithQuiescence(
       ttCollisions: ttStats.collisions,
       ttFillPermille: ttStats.fillPermille,
       ttGeneration: ttStats.generation,
+      ttStoresSkippedForPathDep: 0,
+      repetitionDrawsDetected: 0,
+      halfmoveDrawsDetected: 0,
       lmrReductions: 0,
       lmrResearches: 0,
       iirReductions: 0,
@@ -828,6 +961,15 @@ export async function searchAlphaBetaWithQuiescence(
       elapsedMs: 0,
     };
   }
+
+  const rootKey = computeZobristKey(rootState);
+  const repetitionStack: bigint[] = options?.positionHistoryKeys?.length
+    ? [...options.positionHistoryKeys]
+    : [rootKey];
+  if (repetitionStack[repetitionStack.length - 1] !== rootKey) {
+    repetitionStack.push(rootKey);
+  }
+  const rootStackIdx = repetitionStack.length - 1;
 
   const staticEvalWhite: (s: GameState) => number = evaluator.evaluateSingleSync
     ? (s) => evaluator.evaluateSingleSync!(s)
@@ -844,10 +986,15 @@ export async function searchAlphaBetaWithQuiescence(
     tt,
     killers: Array.from({ length: maxDepth + 8 }, () => [null, null]),
     history,
+    repetitionStack,
+    rootStackIdx,
     leafSamples: [],
     nodesVisited: 0,
     quiescenceLeavesTriggered: 0,
     quietLeavesEvaluated: 0,
+    ttStoresSkippedForPathDep: 0,
+    repetitionDrawsDetected: 0,
+    halfmoveDrawsDetected: 0,
     lmrReductions: 0,
     lmrResearches: 0,
     iirReductions: 0,
@@ -859,7 +1006,7 @@ export async function searchAlphaBetaWithQuiescence(
   };
 
   const rootInCheck = isKingInCheck(rootState, rootState.turn);
-  const rootTtEntry = tt.probe(computeZobristKey(rootState), 0);
+  const rootTtEntry = tt.probe(rootKey, 0);
   const orderedPseudoRoot = orderPseudoMovesFast(
     rootState,
     legalMoves,
@@ -884,6 +1031,7 @@ export async function searchAlphaBetaWithQuiescence(
     const beta = INF;
     const iterationResults: CandidateMoveScore[] = [];
     let iterationComplete = true;
+    let iterationHasPathDep = false;
     let bestSoFarIdx = -1;
 
     for (let i = 0; i < orderedRoot.length; i++) {
@@ -893,59 +1041,35 @@ export async function searchAlphaBetaWithQuiescence(
       }
 
       const entry = orderedRoot[i];
+      const childKey = computeZobristKey(entry.nextState);
       let score: number;
       let usedQuiescence: boolean;
       let raisedAlpha = false;
+      let moveHasPathDep = false;
 
-      if (depth === 1) {
-        // Depth 1 evaluates every root move with full [-INF, INF] window for exact baseline scores
-        const res = negamaxAlphaBeta(
-          rootState,
-          entry.move,
-          entry.nextState,
-          rootInCheck,
-          0,
-          -INF,
-          INF,
-          1,
-          true,
-          ctx
-        );
-        score = -res.score;
-        usedQuiescence = res.usedQuiescence;
-        raisedAlpha = score > alpha;
-      } else if (i === 0) {
-        const res = negamaxAlphaBeta(
-          rootState,
-          entry.move,
-          entry.nextState,
-          rootInCheck,
-          depth - 1,
-          -beta,
-          -alpha,
-          1,
-          true,
-          ctx
-        );
-        score = -res.score;
-        usedQuiescence = res.usedQuiescence;
-        raisedAlpha = score > alpha;
-      } else {
-        const probe = negamaxAlphaBeta(
-          rootState,
-          entry.move,
-          entry.nextState,
-          rootInCheck,
-          depth - 1,
-          -alpha - 1,
-          -alpha,
-          1,
-          true,
-          ctx
-        );
-        const probeScore = -probe.score;
-        if (probeScore > alpha && !ctx.aborted) {
-          const full = negamaxAlphaBeta(
+      ctx.repetitionStack.push(childKey);
+      try {
+        if (depth === 1) {
+          // Depth 1 evaluates every root move with full [-INF, INF] window for exact baseline scores
+          const res = negamaxAlphaBeta(
+            rootState,
+            entry.move,
+            entry.nextState,
+            rootInCheck,
+            0,
+            -INF,
+            INF,
+            1,
+            true,
+            ctx,
+            childKey
+          );
+          score = -res.score;
+          usedQuiescence = res.usedQuiescence;
+          moveHasPathDep = res.hasPathDependency;
+          raisedAlpha = score > alpha;
+        } else if (i === 0) {
+          const res = negamaxAlphaBeta(
             rootState,
             entry.move,
             entry.nextState,
@@ -955,19 +1079,62 @@ export async function searchAlphaBetaWithQuiescence(
             -alpha,
             1,
             true,
-            ctx
+            ctx,
+            childKey
           );
-          score = -full.score;
-          usedQuiescence = full.usedQuiescence;
+          score = -res.score;
+          usedQuiescence = res.usedQuiescence;
+          moveHasPathDep = res.hasPathDependency;
           raisedAlpha = score > alpha;
         } else {
-          // Move failed low against current alpha: tighten upper bound so newly found blunders
-          // never stay masked behind a stale higher prior-depth score.
-          const prev = prevScoreByNotation.get(entry.notation);
-          const upperBound = Math.min(probeScore, alpha - 1);
-          score = prev !== undefined ? Math.min(prev, upperBound) : upperBound;
-          usedQuiescence = probe.usedQuiescence;
+          const probe = negamaxAlphaBeta(
+            rootState,
+            entry.move,
+            entry.nextState,
+            rootInCheck,
+            depth - 1,
+            -alpha - 1,
+            -alpha,
+            1,
+            true,
+            ctx,
+            childKey
+          );
+          const probeScore = -probe.score;
+          moveHasPathDep = probe.hasPathDependency;
+          if (probeScore > alpha && !ctx.aborted) {
+            const full = negamaxAlphaBeta(
+              rootState,
+              entry.move,
+              entry.nextState,
+              rootInCheck,
+              depth - 1,
+              -beta,
+              -alpha,
+              1,
+              true,
+              ctx,
+              childKey
+            );
+            score = -full.score;
+            usedQuiescence = full.usedQuiescence;
+            moveHasPathDep = full.hasPathDependency;
+            raisedAlpha = score > alpha;
+          } else {
+            // Move failed low against current alpha: tighten upper bound so newly found blunders
+            // never stay masked behind a stale higher prior-depth score.
+            const prev = prevScoreByNotation.get(entry.notation);
+            const upperBound = Math.min(probeScore, alpha - 1);
+            score = prev !== undefined ? Math.min(prev, upperBound) : upperBound;
+            usedQuiescence = probe.usedQuiescence;
+          }
         }
+      } finally {
+        ctx.repetitionStack.pop();
+      }
+
+      if (moveHasPathDep) {
+        iterationHasPathDep = true;
       }
 
       if (ctx.aborted && depth > 1) {
@@ -1005,14 +1172,18 @@ export async function searchAlphaBetaWithQuiescence(
       completedDepth = depth;
 
       if (iterationResults.length > 0) {
-        tt.store(
-          computeZobristKey(rootState),
-          depth,
-          iterationResults[0].scoreCentipawns,
-          'EXACT',
-          pvNotation ?? iterationResults[0].notation,
-          0
-        );
+        if (iterationHasPathDep) {
+          ctx.ttStoresSkippedForPathDep++;
+        } else {
+          tt.store(
+            rootKey,
+            depth,
+            iterationResults[0].scoreCentipawns,
+            'EXACT',
+            pvNotation ?? iterationResults[0].notation,
+            0
+          );
+        }
       }
 
       prevScoreByNotation.clear();
@@ -1061,6 +1232,9 @@ export async function searchAlphaBetaWithQuiescence(
     ttCollisions: ttStats.collisions,
     ttFillPermille: ttStats.fillPermille,
     ttGeneration: ttStats.generation,
+    ttStoresSkippedForPathDep: ctx.ttStoresSkippedForPathDep,
+    repetitionDrawsDetected: ctx.repetitionDrawsDetected,
+    halfmoveDrawsDetected: ctx.halfmoveDrawsDetected,
     lmrReductions: ctx.lmrReductions,
     lmrResearches: ctx.lmrResearches,
     iirReductions: ctx.iirReductions,

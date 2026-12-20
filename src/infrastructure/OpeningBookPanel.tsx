@@ -12,6 +12,9 @@ interface OpeningBookPanelProps {
   openingBook: CescacsOpeningBook;
   currentState: GameState;
   initialPdtl: string;
+  canSaveCurrentGame?: boolean;
+  canLoadLines?: boolean;
+  isBoardLocked?: boolean;
   onPlayMoveNotation: (notation: string) => void;
   onLoadLineMoves: (moves: readonly string[]) => void;
   onRecalibrateWeights?: () => Promise<{ updatedEntries: number; weightsVersion: string }>;
@@ -33,6 +36,9 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = ({
   openingBook,
   currentState,
   initialPdtl,
+  canSaveCurrentGame = true,
+  canLoadLines = true,
+  isBoardLocked = false,
   onPlayMoveNotation,
   onLoadLineMoves,
   onRecalibrateWeights,
@@ -59,6 +65,10 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = ({
 
   const handleRecordCurrentGame = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canSaveCurrentGame) {
+      setFeedback({ ok: false, text: 'Pause the game to save moves as an opening for the book.' });
+      return;
+    }
     const res = openingBook.recordMovesFromGameHistory(initialPdtl, currentState.history, {
       openingName: openingName.trim() || undefined,
       weight: moveWeight,
@@ -196,11 +206,12 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = ({
           {bookMoves.length > 0 && (
             <button
               type="button"
+              disabled={isBoardLocked}
               onClick={() => {
                 const pick = openingBook.selectMove(currentState, 'selfplay', 1.0);
                 if (pick) onPlayMoveNotation(pick.moveNotation);
               }}
-              className="text-xs font-medium text-teal-700 hover:text-teal-900 underline underline-offset-2"
+              className="text-xs font-medium text-teal-700 hover:text-teal-900 disabled:opacity-45 underline underline-offset-2"
             >
               Play Weighted Random
             </button>
@@ -251,8 +262,9 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = ({
                       </button>
                       <button
                         type="button"
+                        disabled={isBoardLocked}
                         onClick={() => onPlayMoveNotation(cand.moveNotation)}
-                        className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded"
+                        className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-45 rounded"
                         title="Play this book move on the board"
                       >
                         <Play className="w-3 h-3" />
@@ -325,11 +337,16 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = ({
         <button
           type="button"
           onClick={handleRecordCurrentGame}
-          disabled={currentState.history.length === 0}
+          disabled={!canSaveCurrentGame || currentState.history.length === 0}
           className="w-full px-3 py-1.5 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-45 rounded-md transition-colors"
         >
           Save Current Game Line to Book ({currentState.history.length} plies)
         </button>
+        {!canSaveCurrentGame && (
+          <p className="text-xs text-slate-500">
+            Pause the game to save moves as an opening for the book.
+          </p>
+        )}
       </div>
 
       {/* Curated Starter Repertoire */}
@@ -390,8 +407,9 @@ export const OpeningBookPanel: React.FC<OpeningBookPanelProps> = ({
               </div>
               <button
                 type="button"
+                disabled={!canLoadLines}
                 onClick={() => onLoadLineMoves(spec.moves)}
-                className="px-2 py-1 text-xs font-medium text-slate-800 bg-white border border-slate-200 hover:bg-slate-100 rounded whitespace-nowrap shrink-0"
+                className="px-2 py-1 text-xs font-medium text-slate-800 bg-white border border-slate-200 hover:bg-slate-100 disabled:opacity-45 rounded whitespace-nowrap shrink-0"
               >
                 Load Line
               </button>

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Loader2 } from 'lucide-react';
 import {
   CudaBatchRunTelemetry,
   CudaEvaluatorAdapter,
@@ -15,7 +16,9 @@ interface EvaluatorPanelProps {
   candidateMoves: readonly CandidateMoveScore[];
   bookMoves?: readonly OpeningBookMoveCandidate[];
   onPlayBookMove?: (notation: string) => void;
-  onEvaluate: () => void;
+  isComputing?: boolean;
+  isBoardLocked?: boolean;
+  onEvaluate?: () => void;
 }
 
 export const EvaluatorPanel: React.FC<EvaluatorPanelProps> = ({
@@ -25,7 +28,8 @@ export const EvaluatorPanel: React.FC<EvaluatorPanelProps> = ({
   candidateMoves,
   bookMoves = [],
   onPlayBookMove,
-  onEvaluate,
+  isComputing = false,
+  isBoardLocked = false,
 }) => {
   const [endpointUrl, setEndpointUrl] = useState(() => cudaAdapter.getEndpointUrl());
   const [fallbackToCpu, setFallbackToCpu] = useState(() => cudaAdapter.getFallbackToCpu());
@@ -65,16 +69,17 @@ export const EvaluatorPanel: React.FC<EvaluatorPanelProps> = ({
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200">
         <div>
-          <h3 className="text-sm font-semibold text-slate-900">Next Best Moves</h3>
-          <p className="text-xs text-slate-500 font-mono">IBatchEvaluator · SoA Binary</p>
+          <h3 className="text-sm font-semibold text-slate-900">Engine Backend &amp; Search</h3>
+          <p className="text-xs text-slate-500">
+            Select CPU or CUDA backend for computer-controlled turns
+          </p>
         </div>
-        <button
-          type="button"
-          onClick={onEvaluate}
-          className="px-3 py-1.5 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
-        >
-          Evaluate
-        </button>
+        {isComputing && (
+          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-800 whitespace-nowrap shrink-0">
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <span>Computing</span>
+          </span>
+        )}
       </div>
 
       {/* Evaluator Backend Selector */}
@@ -222,8 +227,9 @@ export const EvaluatorPanel: React.FC<EvaluatorPanelProps> = ({
                   {onPlayBookMove && (
                     <button
                       type="button"
+                      disabled={isBoardLocked}
                       onClick={() => onPlayBookMove(bm.moveNotation)}
-                      className="px-2 py-0.5 font-sans text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded"
+                      className="px-2 py-0.5 font-sans text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-45 rounded"
                     >
                       Play
                     </button>
@@ -237,7 +243,9 @@ export const EvaluatorPanel: React.FC<EvaluatorPanelProps> = ({
 
       {candidateMoves.length === 0 ? (
         <p className="text-xs text-slate-500">
-          Click Evaluate to run Alpha-Beta search with leaf Quiescence resolution.
+          {isComputing
+            ? 'Computer is computing the next move...'
+            : 'Candidate scores from the latest computer turn appear here automatically.'}
         </p>
       ) : (
         <div className="divide-y divide-slate-100">

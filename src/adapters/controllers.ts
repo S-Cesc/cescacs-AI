@@ -1,6 +1,7 @@
 import { ExplorationAnalysis } from '../application/explorationService';
+import { GameMode, NetworkPeerRole } from '../application/ports';
 import { GameCoordinator } from '../application/useCases';
-import { GameState, PieceType } from '../core/gameState';
+import { GameState, PieceColor, PieceType } from '../core/gameState';
 import { HexCoord } from '../core/hexCoords';
 
 export class BoardController {
@@ -16,6 +17,34 @@ export class BoardController {
 
   public handleCastling(castlingCode: string): void {
     this.coordinator.submitCastling(castlingCode);
+  }
+
+  public handleSetGameMode(mode: GameMode): void {
+    this.coordinator.setGameMode(mode);
+  }
+
+  public handlePauseGame(): void {
+    this.coordinator.pauseGame();
+  }
+
+  public handleResumeGame(): void {
+    this.coordinator.resumeGame();
+  }
+
+  public handleResignGame(color?: PieceColor): void {
+    this.coordinator.resignGame(color);
+  }
+
+  public handleNewGame(): void {
+    this.coordinator.newGame();
+  }
+
+  public handleSetPreferredHostColor(color: PieceColor): void {
+    this.coordinator.setPreferredHostColor(color);
+  }
+
+  public handlePrepareNetworkRole(role: NetworkPeerRole, offerHostColor?: PieceColor): void {
+    this.coordinator.prepareNetworkRole(role, offerHostColor);
   }
 
   public handleEvaluateBestMoves(): Promise<void> {
@@ -41,7 +70,10 @@ export class BoardController {
 export class TextCommandController {
   constructor(private readonly coordinator: GameCoordinator) {}
 
-  public submitMoveText(moveInput: string, options?: { broadcast?: boolean }): void {
+  public submitMoveText(
+    moveInput: string,
+    options?: { broadcast?: boolean; source?: 'manual' | 'email' }
+  ): void {
     this.coordinator.submitMoveFromText(moveInput, options);
   }
 

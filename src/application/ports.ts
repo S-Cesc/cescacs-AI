@@ -44,6 +44,40 @@ export interface EmailMoveDraftViewModel {
   readonly mailtoHref: string;
 }
 
+export type GameMode =
+  | 'human-human'
+  | 'human-machine'
+  | 'machine-human'
+  | 'machine-machine';
+
+export type MatchStatus = 'paused' | 'active' | 'finished';
+
+export type NetworkPeerRole = 'none' | 'host' | 'guest';
+
+export type GameOutcomeReason =
+  | 'checkmate'
+  | 'stalemate'
+  | 'insufficient-material'
+  | 'threefold-repetition'
+  | 'fivefold-repetition'
+  | 'fifty-move'
+  | 'seventy-five-move'
+  | 'resignation';
+
+export interface GameOutcome {
+  readonly reason: GameOutcomeReason;
+  readonly winner: PieceColor | 'draw';
+  readonly label: string;
+}
+
+export interface MultiplayerRoleState {
+  readonly isRemoteConnected: boolean;
+  readonly role: NetworkPeerRole;
+  readonly preferredHostColor: PieceColor;
+  readonly hostColor: PieceColor | null;
+  readonly localColor: PieceColor | null;
+}
+
 export interface BoardViewModel {
   readonly turnLabel: string;
   readonly turn: PieceColor;
@@ -63,6 +97,20 @@ export interface BoardViewModel {
   readonly candidateMoves: readonly CandidateMoveScore[];
   readonly availableCastlings: readonly AvailableCastlingViewModel[];
   readonly pendingPromotion: PendingPromotionViewModel | null;
+  readonly gameMode: GameMode;
+  readonly matchStatus: MatchStatus;
+  readonly gameOutcome: GameOutcome | null;
+  readonly isComputing: boolean;
+  readonly hasHuman: boolean;
+  readonly isEngineTurn: boolean;
+  readonly isWaitingForRemotePeer: boolean;
+  readonly isBoardLocked: boolean;
+  readonly canSwitchMode: boolean;
+  readonly canSaveGame: boolean;
+  readonly canLoadGame: boolean;
+  readonly canEditPosition: boolean;
+  readonly canSaveToOpeningBook: boolean;
+  readonly multiplayer: MultiplayerRoleState;
 }
 
 export interface IGamePresenter {
@@ -76,6 +124,20 @@ export interface IGamePresenter {
     candidateMoves: readonly CandidateMoveScore[];
     statusMessage: string | null;
     errorMessage: string | null;
+    gameMode: GameMode;
+    matchStatus: MatchStatus;
+    gameOutcome: GameOutcome | null;
+    isComputing: boolean;
+    hasHuman: boolean;
+    isEngineTurn: boolean;
+    isWaitingForRemotePeer: boolean;
+    isBoardLocked: boolean;
+    canSwitchMode: boolean;
+    canSaveGame: boolean;
+    canLoadGame: boolean;
+    canEditPosition: boolean;
+    canSaveToOpeningBook: boolean;
+    multiplayer: MultiplayerRoleState;
   }): void;
 }
 
@@ -87,10 +149,17 @@ export interface TransportState {
   readonly detail: string;
 }
 
+export type NetworkMessageType =
+  | 'MOVE'
+  | 'PDTL_RESET'
+  | 'GAME_SYNC'
+  | 'ROLE_ASSIGN'
+  | 'MATCH_STATE';
+
 export interface NetworkMessageDTO {
   readonly senderId: string;
   readonly sequence: number;
-  readonly type: 'MOVE' | 'PDTL_RESET' | 'GAME_SYNC';
+  readonly type: NetworkMessageType;
   readonly payload: string;
   readonly sentAtIso: string;
 }
@@ -100,6 +169,8 @@ export interface INetworkTransport {
   sendMove(ctlAnNotation: string): void;
   sendPositionSetup(pdtlString: string): void;
   sendGameSync(initialPdtl: string, moves: readonly string[]): void;
+  sendRoleAssign(hostColor: PieceColor): void;
+  sendMatchState(status: MatchStatus, outcome: GameOutcome | null): void;
   subscribe(listener: (msg: NetworkMessageDTO) => void): () => void;
   getState(): TransportState;
   subscribeState(listener: (state: TransportState) => void): () => void;

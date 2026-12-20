@@ -3,7 +3,11 @@ import {
   BoardCellViewModel,
   BoardViewModel,
   CandidateMoveScore,
+  GameMode,
+  GameOutcome,
   IGamePresenter,
+  MatchStatus,
+  MultiplayerRoleState,
   PendingPromotionViewModel,
 } from '../application/ports';
 import {
@@ -41,6 +45,20 @@ export class BoardPresenter implements IGamePresenter {
     candidateMoves: readonly CandidateMoveScore[];
     statusMessage: string | null;
     errorMessage: string | null;
+    gameMode: GameMode;
+    matchStatus: MatchStatus;
+    gameOutcome: GameOutcome | null;
+    isComputing: boolean;
+    hasHuman: boolean;
+    isEngineTurn: boolean;
+    isWaitingForRemotePeer: boolean;
+    isBoardLocked: boolean;
+    canSwitchMode: boolean;
+    canSaveGame: boolean;
+    canLoadGame: boolean;
+    canEditPosition: boolean;
+    canSaveToOpeningBook: boolean;
+    multiplayer: MultiplayerRoleState;
   }): void {
     const {
       state,
@@ -52,6 +70,20 @@ export class BoardPresenter implements IGamePresenter {
       candidateMoves,
       statusMessage,
       errorMessage,
+      gameMode,
+      matchStatus,
+      gameOutcome,
+      isComputing,
+      hasHuman,
+      isEngineTurn,
+      isWaitingForRemotePeer,
+      isBoardLocked,
+      canSwitchMode,
+      canSaveGame,
+      canLoadGame,
+      canEditPosition,
+      canSaveToOpeningBook,
+      multiplayer,
     } = snapshot;
 
     const topCandidate = candidateMoves[0]?.move;
@@ -96,6 +128,20 @@ export class BoardPresenter implements IGamePresenter {
       candidateMoves,
       availableCastlings,
       pendingPromotion,
+      gameMode,
+      matchStatus,
+      gameOutcome,
+      isComputing,
+      hasHuman,
+      isEngineTurn,
+      isWaitingForRemotePeer,
+      isBoardLocked,
+      canSwitchMode,
+      canSaveGame,
+      canLoadGame,
+      canEditPosition,
+      canSaveToOpeningBook,
+      multiplayer,
     };
 
     this.lastViewModel = vm;

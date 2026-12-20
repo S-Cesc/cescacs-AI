@@ -1,15 +1,18 @@
 import { NetworkMessageDTO } from '../../application/ports';
+import { PieceColor } from '../../core/gameState';
 import { BaseNetworkTransport } from './baseTransport';
 
 interface CompactSignalPayload {
   type: RTCSdpType;
   sdp: string;
+  hostColor?: PieceColor;
 }
 
-function encodeSignal(desc: RTCSessionDescriptionInit): string {
+function encodeSignal(desc: RTCSessionDescriptionInit, hostColor?: PieceColor): string {
   const payload: CompactSignalPayload = {
     type: desc.type ?? 'offer',
     sdp: desc.sdp ?? '',
+    ...(hostColor ? { hostColor } : {}),
   };
   const bytes = new TextEncoder().encode(JSON.stringify(payload));
   let bin = '';
@@ -29,7 +32,9 @@ function decodeSignal(token: string): CompactSignalPayload {
   if ((parsed.type !== 'offer' && parsed.type !== 'answer') || typeof parsed.sdp !== 'string') {
     throw new Error('Invalid WebRTC SDP token.');
   }
-  return { type: parsed.type, sdp: parsed.sdp };
+  const hostColor =
+    parsed.hostColor === 'w' || parsed.hostColor === 'b' ? parsed.hostColor : undefined;
+  return { type: parsed.type, sdp: parsed.sdp, hostColor };
 }
 
 function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 2500): Promise<void> {
@@ -57,6 +62,11 @@ export class WebRtcLanTransport extends BaseNetworkTransport {
   public readonly adapterName = 'LAN Peer-to-Peer (WebRTC)';
   private pc: RTCPeerConnection | null = null;
   private dc: RTCDataChannel | null = null;
+  private receivedOfferHostColor: PieceColor | null = null;
+
+  public getReceivedOfferHostColor(): PieceColor | null {
+    return this.receivedOfferHostColor;
+  }
 
   constructor() {
     super({
@@ -126,9 +136,10 @@ export class WebRtcLanTransport extends BaseNetworkTransport {
     };
   }
 
-  public async createOfferToken(): Promise<string> {
+  public async createOfferToken(hostColor: PieceColor = 'w'): Promise<string> {
     try {
       const pc = this.setupPeerConnection();
+      this.receivedOfferHostColor = null;
       this.setState({
         adapterName: this.adapterName,
         status: 'connecting',
@@ -150,7 +161,7 @@ export class WebRtcLanTransport extends BaseNetworkTransport {
         status: 'connecting',
         detail: 'Offer ready. Share with opponent and paste their Answer token.',
       });
-      return encodeSignal(pc.localDescription);
+      return encodeSignal(pc.localDescription, hostColor);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to create WebRTC Offer.';
       this.setState({ adapterName: this.adapterName, status: 'error', detail: msg });
@@ -172,7 +183,8 @@ export class WebRtcLanTransport extends BaseNetworkTransport {
       };
 
       const offer = decodeSignal(offerToken);
-      await pc.setRemoteDescription(offer);
+      this.receivedOfferHostColor = offer.hostColor ?? 'w';
+      await pc.setRemoteDescription({ type: offer.type, sdp: offer.sdp });
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
       await waitForIceGathering(pc);

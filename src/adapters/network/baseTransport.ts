@@ -1,8 +1,12 @@
 import {
+  GameOutcome,
   INetworkTransport,
+  MatchStatus,
   NetworkMessageDTO,
+  NetworkMessageType,
   TransportState,
 } from '../../application/ports';
+import { PieceColor } from '../../core/gameState';
 
 export function createClientSenderId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -50,10 +54,15 @@ export abstract class BaseNetworkTransport implements INetworkTransport {
     this.dispatchOutgoing(this.buildDto('GAME_SYNC', JSON.stringify({ initialPdtl, moves })));
   }
 
-  protected buildDto(
-    type: 'MOVE' | 'PDTL_RESET' | 'GAME_SYNC',
-    payload: string
-  ): NetworkMessageDTO {
+  public sendRoleAssign(hostColor: PieceColor): void {
+    this.dispatchOutgoing(this.buildDto('ROLE_ASSIGN', JSON.stringify({ hostColor })));
+  }
+
+  public sendMatchState(status: MatchStatus, outcome: GameOutcome | null): void {
+    this.dispatchOutgoing(this.buildDto('MATCH_STATE', JSON.stringify({ status, outcome })));
+  }
+
+  protected buildDto(type: NetworkMessageType, payload: string): NetworkMessageDTO {
     return {
       senderId: this.senderId,
       sequence: ++this.sequence,
@@ -66,10 +75,16 @@ export abstract class BaseNetworkTransport implements INetworkTransport {
   protected emitIncoming(raw: unknown): void {
     if (!raw || typeof raw !== 'object') return;
     const msg = raw as Partial<NetworkMessageDTO>;
+    const isValidType =
+      msg.type === 'MOVE' ||
+      msg.type === 'PDTL_RESET' ||
+      msg.type === 'GAME_SYNC' ||
+      msg.type === 'ROLE_ASSIGN' ||
+      msg.type === 'MATCH_STATE';
     if (
       typeof msg.senderId !== 'string' ||
       typeof msg.sequence !== 'number' ||
-      (msg.type !== 'MOVE' && msg.type !== 'PDTL_RESET' && msg.type !== 'GAME_SYNC') ||
+      !isValidType ||
       typeof msg.payload !== 'string'
     ) {
       return;

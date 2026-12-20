@@ -1,8 +1,11 @@
 import {
+  GameOutcome,
   INetworkTransport,
+  MatchStatus,
   NetworkMessageDTO,
   TransportState,
 } from '../../application/ports';
+import { PieceColor } from '../../core/gameState';
 
 /**
  * Clean Adapter proxy implementing INetworkTransport so GameCoordinator
@@ -73,6 +76,14 @@ export class SwitchableNetworkTransport implements INetworkTransport {
 
   public sendGameSync(initialPdtl: string, moves: readonly string[]): void {
     this.active.sendGameSync(initialPdtl, moves);
+  }
+
+  public sendRoleAssign(hostColor: PieceColor): void {
+    this.active.sendRoleAssign(hostColor);
+  }
+
+  public sendMatchState(status: MatchStatus, outcome: GameOutcome | null): void {
+    this.active.sendMatchState(status, outcome);
   }
 
   public subscribe(listener: (msg: NetworkMessageDTO) => void): () => void {

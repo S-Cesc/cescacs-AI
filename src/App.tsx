@@ -261,6 +261,9 @@ export default function App() {
                 openingBook={wiring.openingBook}
                 currentState={wiring.coordinator.getState()}
                 initialPdtl={viewModel.initialPdtl}
+                canSaveCurrentGame={viewModel.canSaveToOpeningBook}
+                canLoadLines={viewModel.canLoadGame}
+                isBoardLocked={viewModel.isBoardLocked}
                 onPlayMoveNotation={(notation) =>
                   wiring.textController.submitMoveText(notation, { broadcast: true })
                 }
@@ -279,10 +282,11 @@ export default function App() {
                 cudaAdapter={wiring.cudaEvaluator}
                 candidateMoves={viewModel.candidateMoves}
                 bookMoves={wiring.openingBook.lookup(wiring.coordinator.getState())}
+                isComputing={viewModel.isComputing}
+                isBoardLocked={viewModel.isBoardLocked}
                 onPlayBookMove={(notation) =>
                   wiring.textController.submitMoveText(notation, { broadcast: true })
                 }
-                onEvaluate={() => wiring.boardController.handleEvaluateBestMoves()}
               />
             }
             networkPanelSlot={
@@ -296,6 +300,13 @@ export default function App() {
                 broadcastTransport={wiring.broadcastTransport}
                 webSocketTransport={wiring.webSocketTransport}
                 networkLog={networkLog}
+                multiplayer={viewModel.multiplayer}
+                onSelectRole={(role, offerHostColor) =>
+                  wiring.boardController.handlePrepareNetworkRole(role, offerHostColor)
+                }
+                onSelectHostColor={(color) =>
+                  wiring.boardController.handleSetPreferredHostColor(color)
+                }
                 onSyncGameToPeer={() => wiring.textController.syncGameToPeer()}
               />
             }
