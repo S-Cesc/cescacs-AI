@@ -56,7 +56,7 @@ Aquesta definició permet obtenir **exactament la mateixa clau de 64 bits** tant
     ]
   }
   ```
-- **Gestor interactiu (`Hex Prototype → Openings` i `Evaluate / Next Best Moves`)**: Permet consultar les jugades del llibre per a la posició actual, jugar-les directament, ajustar pesos (`+10` / `-10`), recalibrar pesos amb `Recalibrate (v4)`, desar la partida en curs com a nova línia, importar transcripcions i exportar `cescacs-opening-book-v1.json`.
+- **Gestor interactiu (`Hex Prototype → Openings`)**: Permet consultar les jugades del llibre per a la posició actual, jugar-les directament (en modes humans quan el tauler no està bloquejat), ajustar pesos (`+10` / `-10`), recalibrar pesos amb `Recalibrate (v4)`, desar la partida en curs com a nova línia (**estrictament permès quan la partida està en estat `Paused`**), importar transcripcions i exportar `cescacs-opening-book-v1.json`.
 
 ---
 
@@ -71,8 +71,9 @@ Un motor de C'escacs **no pot reutilitzar heurístics ni taules de finals d'esca
 2. **Peó en espera de promoció (`=&`) i promoció diferida forçada**:
    - En finals amb poques peces, un peó que arriba a la vora oposada sense peces recuperables queda bloquejat esperant captura (`=&`).
    - L'índex del final ha de reflectir si el bàndol té peces recuperables fora del tauler; tan bon punt el rival captura una peça, la jugada següent (si no hi ha escac) força automàticament la promoció.
-3. **Regla dels 50 / 75 moviments i repeticions**:
-   - El comptador `halfmoveClock` (camp 5 del `PDTL`) es reinicia amb qualsevol moviment de peó (incloent-hi salts de 2, 3 o oblics de 60°) o captura. A `50` jugades (100 mitges jugades) sense captura ni moviment de peó es pot reclamar taules (`1-1`), i a `75` són automàtiques; igualment per repetició triple/quíntuple de posició.
+3. **Regla dels 50 / 75 moviments i repeticions (`src/core/drawRules.ts`)**:
+   - El comptador `halfmoveClock` (camp 5 del `PDTL`) es reinicia amb qualsevol moviment de peó (incloent-hi salts de 2, 3 o oblics de 60°) o captura. A `50` jugades (`halfmoveClock >= 100`) sense captura ni moviment de peó es detecta taules (`1-1`, reclamable), i a `75` (`halfmoveClock >= 150`) són automàtiques; igualment per repetició triple (`count >= 3`) i quíntuple (`count >= 5`) de la clau Zobrist dins la finestra reversible (`halfmoveClock`), sempre per darrere del mat i l'ofegat `2-1`.
+   - Dins la cerca (`alphaBetaSearch.ts`), tant les repeticions (doble dins el camí de cerca o triple acumulada amb l'historial) com `halfmoveClock >= 100` es comproven **abans de la TT** i es marquen com a `hasPathDependency: true` per evitar contaminar la *Transposition Table* o validar talls NMP amb valors dependents del camí.
 
 ### Còmput de finals, per Dave McCooey (`cescacs.orgfree.com/ca/the-corner.html`)
 A més de les regles oficials de desempat (`3-0` / `2-1` / `1-1`), l'avaluador del motor i `src/core/endgameKnowledge.ts` integren explícitament els resultats computacionals de **Dave McCooey** sobre hexcaquers de 91 i 169 caselles, juntament amb la definició oficial de **Material insuficient**:

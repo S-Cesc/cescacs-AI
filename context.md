@@ -6,12 +6,12 @@ This document captures the full architectural design, hardware utilization strat
 
 ## 1. System Requirements
 
-1. **Human Board Interaction & Exploration Sandbox (GUI)**: Visual hexagonal board supporting move input (click/drag), legal move highlighting, last-move trails, check indicators, state rendering, and an isolated **Explore Board** sandbox (`docs/exploration-sandbox.md`) to test variations (8+ moves / unlimited depth) with real-time threatened pieces, dual-player next-move forecasts, and root-locked undo.
+1. **Mode-Aware Match Workspace & Exploration Sandbox (GUI — `docs/ui-redesign.md`)**: Visual 169-hex board supporting four modes (`human-human`, `human-machine`, `machine-human`, `machine-machine`), explicit match lifecycle (`paused`/`active`/`finished` with auto-resume on human move, inline-confirmed `Resign`, `Start`/`Stop` for `machine-machine`, and an unobtrusive upper-left computing indicator while locked), plus an isolated **Explore Board** sandbox (`docs/exploration-sandbox.md`) available in human modes.
 2. **Text Input, Correspondence (Email) & Persistence**:
-   - Manual move input in `CTL-AN` (including numbered email lines) and ready-to-send email drafts (`subject`, `body`, `mailto:`).
-   - Custom initial board setup (via visual 169-hex editor or `PDTL` string) and save/load of standalone positions (`.pdtl`).
-   - Save/load of complete games (`cescacs-game-v1` JSON or `[InitialPDTL "..."]` transcript) storing optional `initialPdtl` (`""` when default) and all subsequent `CTL-AN` moves.
-3. **Two-Player Network Communication**: Synchronizing moves (`MOVE`), position setups (`PDTL_RESET`), and full loaded games (`GAME_SYNC`) between two remote players.
+   - Manual move input in `CTL-AN` (including numbered email lines) and ready-to-send email drafts (`subject`, `body`, `mailto:`), with **Communicate Move by Email** available as an alternate second-player input in `human-human`.
+   - Custom initial board setup (via visual 169-hex editor or `PDTL` string) and save/load of standalone positions (`.pdtl`), gated to `paused`/`finished` (and Host/standalone).
+   - Save/load of complete games (`cescacs-game-v1` JSON or `[InitialPDTL "..."]` transcript) storing optional `initialPdtl` (`""` when default) and all subsequent `CTL-AN` moves (gated to `paused`/`finished`); Opening Book line recording gated strictly to `paused`.
+3. **Two-Player Host / Guest Network Communication**: Symmetric pairing between two instances of this program synchronizing moves (`MOVE`), position setups (`PDTL_RESET`), full loaded games (`GAME_SYNC`), Host/Guest color assignment (`ROLE_ASSIGN`), and lifecycle transitions (`MATCH_STATE`).
 4. **Next-Best-Move Evaluation Engine**: Tree search paired with position evaluation partially accelerated on **NVIDIA CUDA** for maximum throughput.
 5. **Self-Improving Heuristics**: Externalized evaluation heuristics that can be tuned or learned via self-play.
 6. **Target Workstation Hardware**: Dual-socket **Xeon CPUs**, **256 GB RAM** (note: if constrained to 256 MB, tables must be capped accordingly), and an **NVIDIA CUDA GPU**.
@@ -60,7 +60,7 @@ All source code dependencies follow the **Dependency Rule**: outer layers depend
 - **Entities**:
   - `GameState`: Immutable snapshot of piece placements, active side (`w`/`b`), castling status (`RKRrkr`), en-passant/scornful target, halfmove clock, move number, and move history.
   - `Move`: Origin CTL, destination CTL, piece type, captured piece, promotion (`=Piece` / `=&`), castling (`KRK`/`KRD`/`KRR`), and check indicators (`+`, `+∞`, `+^`, `++`, `#`).
-- **Rule Engine & Threat Analysis**: Computes legal moves, enforces pins and checks, detects checkmate/stalemate (`ruleEngine.ts`), and analyzes threatened hanging/defended pieces (`positionAnalysis.ts`). Uses a compact, cache-friendly board layout aligned with the GPU evaluator layout.
+- **Rule Engine, Draw Rules & Threat Analysis**: Computes legal moves, enforces pins and checks, detects checkmate/stalemate (`ruleEngine.ts`), enforces official C'escacs draw rules —insufficient material, 3-fold/5-fold Zobrist repetition, and 50/75-move `halfmoveClock` limits with mate/stalemate priority (`drawRules.ts`)—, and analyzes threatened hanging/defended pieces (`positionAnalysis.ts`). Uses a compact, cache-friendly board layout aligned with the GPU evaluator layout.
 - **Official Notation & Game Archive Codecs (`docs/notation.md`, `docs/email-and-games.md`)**:
   - **CTL-AN / CTL-FAN**: Reversible Long Algebraic Notation (`<Piece?><Origin><-|×|*|@|@@><CapPiece?><Dest>[=Promo][Check]`).
   - **PDTL (Position Description by Transversal Lines)**: 6-field position setup string (`/28:v/.../0:V/ w RKRrkr - 0 1`).
@@ -85,11 +85,11 @@ All source code dependencies follow the **Dependency Rule**: outer layers depend
 - **BoardController**: Converts board clicks, promotion choices, and castling triggers into Application calls.
 - **TextCommandController**: Parses typed/email CTL-AN moves, PDTL setup strings, and saved game archives (`loadGameText`, `loadGame`, `syncGameToPeer`), surfacing algebraic/rule validation errors.
 - **BoardPresenter**: Implements `IGamePresenter`. **Separate artifact from BoardUI**—contains zero rendering code and outputs a pure `BoardViewModel` (occupied hexes, 3-color parity, highlighted legal targets, last-move trail, CTL-AN move log, `initialPdtl`, current PDTL, email draft, game archive JSON/transcript, evaluation score, error message).
-- **NetworkAdapters (`src/adapters/network/`)**: Implement `INetworkTransport` behind `SwitchableNetworkTransport`, handling `senderId`/sequence idempotency and compact JSON `NetworkMessageDTO` framing (`MOVE`, `PDTL_RESET`, `GAME_SYNC`) across `WebRtcLanTransport`, `WebBluetoothNetworkTransport`, `BroadcastNetworkTransport`, and `WebSocketNetworkTransport`.
+- **NetworkAdapters (`src/adapters/network/`)**: Implement `INetworkTransport` behind `SwitchableNetworkTransport`, handling `senderId`/sequence idempotency and compact JSON `NetworkMessageDTO` framing (`MOVE`, `PDTL_RESET`, `GAME_SYNC`, `ROLE_ASSIGN`, `MATCH_STATE`) across `WebRtcLanTransport` (with Offer host-color encoding), `WebBluetoothNetworkTransport`, `BroadcastNetworkTransport`, and `WebSocketNetworkTransport`.
 - **CudaEvaluatorAdapter**: Packs batches of `GameState` into flat Structure-of-Arrays (SoA) pinned host buffers across an FFI/IPC boundary and maps GPU scores back to domain types.
 
 ### Layer 4: Frameworks & Drivers (`infrastructure/`)
-- **BoardUI (`HexBoardUI.tsx`, `PositionEditorBar.tsx`, `ExplorationBoardModal.tsx`)**: Concrete SVG renderer, visual 169-hex custom initial position editor, isolated variation/threat exploration sandbox (`Explore Board`), email move controls, `.pdtl` position save/load, and full game archive save/load. Holds zero chess rules.
+- **BoardUI (`HexBoardUI.tsx`, `PositionEditorBar.tsx`, `ExplorationBoardModal.tsx`)**: Mode-aware match toolbar (`human-human`, `human-machine`, `machine-human`, `machine-machine`), upper-left engine thinking indicator without dimming the board, visual 169-hex custom initial position editor, isolated variation/threat exploration sandbox (`Explore Board`), email move controls, `.pdtl` position save/load, and full game archive save/load. Holds zero chess rules.
 - **Network Drivers & UI (`NetworkPanel.tsx` — see `docs/networking.md`)**:
   - **Bluetooth**: `WebBluetoothNetworkTransport` (`navigator.bluetooth` GATT Central client with 20-byte chunked JSON framing; note browser GATT Central-only constraint and Chromium/Android requirement).
   - **Same Local Network (Serverless Static Web)**: `WebRtcLanTransport` (`RTCPeerConnection` + `RTCDataChannel` with `iceServers: []` and manual Base64 SDP Offer-Answer exchange, zero server needed), plus `BroadcastNetworkTransport` (`BroadcastChannel`) for same-device tabs.
@@ -118,9 +118,9 @@ Heuristics are treated as **externalized, versioned data** (`EvaluatorWeights`) 
 2. **Weights Contract & Initial Baseline (`application/ports.ts`, `adapters/cpuEvaluatorAdapter.ts`)**: `EvaluatorWeights` (`DEFAULT_HEURISTIC_WEIGHTS`, version `weights-v4-troop-phase-threat-qsearch`) starts from official C'escacs piece values in centipawns (`K:20000, D:1600, V:1500, R:1000, G:800, N:400, J:300, E:200, P:100`), `threeBishopBonus: 100`, `centerControlBonusPerRing: 10`, `mobilityWeight: 2`, `kingMobilityWeight: 5`, `ownCourtControlWeight: 4`, `softPinPenaltyWeight: 25`, `troopStructureWeight: 15`, `openingDisciplineWeight: 20`, `endgamePawnWeight: 10`, and `threatPenaltyWeight: 3`.
 3. **Alpha-Beta Search, Fast Move Ordering & Leaf Quiescence (`adapters/` + `application/alphaBetaSearch.ts` + `application/quiescenceSearch.ts` + `cuda/`)**:
    - **CPU & CUDA Leaf Evaluators (`CpuReferenceEvaluator`, `CudaEvaluatorAdapter`)**: Provide both full static evaluation (`evaluateSingleSync` / `evaluateBatch` SoA v3) and GPU kernel parity (`__constant__` dynamic weights).
-   - **Alpha-Beta Negamax Engine (`searchAlphaBetaWithQuiescence`)**: Iterative Deepening (`1..3`), Principal Variation Search (PVS), 64-bit Zobrist Transposition Table, Killers & History.
+   - **Alpha-Beta Negamax Engine (`searchAlphaBetaWithQuiescence`)**: Iterative Deepening, Principal Variation Search (PVS), 2-way bucketed 64-bit Zobrist Transposition Table (`TranspositionTable`), selective recursive SEE + MVV-LVA, Killers & dense `HistoryTable`, LMR + IIR, Null Move Pruning (NMP), and TT-safe in-search repetition (2-fold within search / 3-fold overall) and 50-move (`halfmoveClock >= 100`) detection via `hasPathDependency` (never polluting TT entries or validating NMP cutoffs with path-dependent draw scores).
    - **Simplified Fast Move Ordering (`evaluatePositionFastForOrdering`)**: Efficient `O(pieces)` static heuristic for interior node move ordering (material, 3-color bishop mask, phase-scaled center, fast opening discipline, `O(1)` local pawn/elephant links, court occupancy) discarding costly mobility/pin/attack-map/island scans reserved for leaves.
-   - **Horizon-Reserved Quiescence (`quiescenceAlphaBeta`)**: Invoked exclusively at conflicting Alpha-Beta horizon leaves (in/delivered check with forbidden stand-pat and `+1` extension, defended captures, or moved piece left threatened); quiet leaves use full static evaluation.
+   - **Horizon-Reserved Quiescence (`quiescenceAlphaBeta`)**: Invoked exclusively at conflicting Alpha-Beta horizon leaves (in/delivered check with forbidden stand-pat and `+1` extension, promotions, defended captures, or any threatened/hanging friendly piece via `findCriticalThreatHex`/`isOnlyKingDefendingHex` with Delta Pruning and selective SEE); quiet leaves use full static evaluation.
 
 ### Learning Pipeline (Headless Layer 4 Driver)
 
@@ -161,7 +161,9 @@ cescacs/
 │   ├── heuristics-and-learning.md # Heuristic weights management, initial values & self-learning
 │   ├── ml-pipeline-guide.md   # Step-by-step guide (Catalan) to run the ML training pipeline
 │   ├── openings-and-endgames.md # Opening book, Zobrist transpositions & endgame tablebases
-│   └── custom-ui.md           # Human developer guide for replacing the prototype UI
+│   ├── ui-redesign.md         # Four match modes, lifecycle controls, Host/Guest pairing & UI artifact link
+│   ├── custom-ui.md           # Human developer guide for replacing the prototype UI
+│   └── prompt-sequence.md     # Full history of prompts guiding this software
 ├── cuda/                      # Native C++17 / CUDA evaluation server & kernel
 │   ├── cescacs_soa.h          # Binary CESC SoA packet & weight wire structs
 │   ├── cescacs_eval.cu        # Coalesced SoA GPU kernel, __constant__ tables & pinned buffers
@@ -169,8 +171,8 @@ cescacs/
 │   ├── Makefile               # nvcc build script
 │   └── CMakeLists.txt         # CMake CUDA build configuration
 └── src/
-    ├── core/                  # Layer 1: Pure domain (HexCoords/CTL, GameState, RuleEngine, positionAnalysis, endgameKnowledge, PDTL/CTL-AN, gameArchive)
-    ├── application/           # Layer 2: Use cases & ports (GameCoordinator, explorationService, IGamePresenter, INetworkTransport, IBatchEvaluator)
+    ├── core/                  # Layer 1: Pure domain (HexCoords/CTL, GameState, RuleEngine, drawRules, positionAnalysis, endgameKnowledge, staticExchangeEval, PDTL/CTL-AN, gameArchive)
+    ├── application/           # Layer 2: Use cases & ports (GameCoordinator, alphaBetaSearch, quiescenceSearch, transpositionTable, historyTable, explorationService, IGamePresenter, INetworkTransport, IBatchEvaluator)
     ├── adapters/              # Layer 3: Controllers, BoardPresenter, NetworkAdapters, CudaSoaCodec, CudaEvaluatorAdapter
     └── infrastructure/        # Layer 4: HexBoardUI, ExplorationBoardModal, PositionEditorBar, EvaluatorPanel, NetworkPanel
 ```

@@ -23,10 +23,17 @@ Every transport serializes and exchanges the exact same JSON envelope (`BaseNetw
 - **Supported Message Types (`NetworkMessageDTO.type`)**:
   - `"MOVE"`: Single move in `CTL-AN` notation (`payload` = move string).
   - `"PDTL_RESET"`: Custom or default initial position setup (`payload` = PDTL string).
-  - `"GAME_SYNC"`: Full game state synchronization (`payload` = JSON `{"initialPdtl": string, "moves": string[]}`, where `initialPdtl` is `""` when starting from the default position). Used automatically when loading a saved game and manually via **Sync Current Game to Peer** so both local GUI and remote interfaces share identical history and can continue playing immediately.
+  - `"GAME_SYNC"`: Full game state synchronization (`payload` = JSON `{"initialPdtl": string, "moves": string[]}`, where `initialPdtl` is `""` when starting from the default position). Used automatically when a Host connects or loads a saved game, and manually via **Sync Role, Game & Status to Guest** so both instances share identical history and can continue playing immediately.
+  - `"ROLE_ASSIGN"`: Assigns the Host's chosen color (`payload` = JSON `{"hostColor": "w" | "b"}`). The receiving peer automatically enters **Guest Mode** playing the opposite color (`localColor = opposite(hostColor)`), forces `human-human` mode, and locks local setup/mode switching until disconnect.
+  - `"MATCH_STATE"`: Synchronizes match lifecycle status and terminal outcomes (`payload` = JSON `{"status": "paused" | "active" | "finished", "outcome": GameOutcome | null}`) across Pause, Resume, Resign, and finish events.
+- **Symmetric Host / Guest Pairing (Two Instances of This Program)**:
+  - The Multiplayer Network panel is visible exclusively in **`human-human`** mode (`docs/ui-redesign.md`).
+  - **Host** chooses their own color (**White** or **Black**), retains authority over `Setup Position`, `Load Game`, `New Game`, and mode switching, and pushes `ROLE_ASSIGN` + `GAME_SYNC` + `MATCH_STATE` on connect.
+  - **Guest** automatically receives the remaining color, restricts local move inputs to that color (locking during the Host's turn), and lifts all role/setup locks cleanly upon **Disconnect**.
+  - **Communicate Move by Email** remains accessible on both instances as an alternate second-player input path.
 - **Echo Suppression (`senderId`)**: Each browser tab generates a unique `senderId`; packets originating from the local `senderId` are discarded before reaching the application layer.
 - **Idempotency (`seenSequences`)**: `GameCoordinator` tracks the highest `sequence` seen per `senderId`, ignoring duplicates or out-of-order replays on reconnect.
-- **Loop Prevention**: Incoming `"MOVE"`, `"PDTL_RESET"`, and `"GAME_SYNC"` messages are validated locally through `RuleEngine` (`applyRemoteMove` / `setupPositionFromText(..., false)` / `loadGame(..., false)`) and explicitly suppress re-broadcasting.
+- **Loop Prevention**: Incoming `"MOVE"`, `"PDTL_RESET"`, `"GAME_SYNC"`, `"ROLE_ASSIGN"`, and `"MATCH_STATE"` messages are validated locally through `RuleEngine` / `GameCoordinator` and explicitly suppress re-broadcasting.
 
 ---
 
@@ -58,11 +65,11 @@ File: `src/adapters/network/webRtcLanTransport.ts`
 
 Uses **`RTCPeerConnection` + `RTCDataChannel`** (`ordered: true`) configured with **`iceServers: []`** so ICE gathers local LAN host / mDNS candidates directly over Wi-Fi without contacting external STUN/TURN or signaling servers:
 
-1. **Host (Laptop or Mobile)**: Clicks **Create LAN Offer**. `createOfferToken()` gathers local ICE candidates and exports a compact Base64 SDP token.
+1. **Host (Laptop or Mobile)**: Selects **Host** role and their own color (**White** or **Black**), then clicks **Create LAN Offer**. `createOfferToken(hostColor)` gathers local ICE candidates and exports a compact Base64 SDP token that embeds the chosen `hostColor`.
 2. **Transfer Offer**: Share the Offer token with the second device on the same Wi-Fi (clipboard sync, AirDrop, local chat, etc.).
-3. **Guest (Second Device)**: Pastes the Offer token and clicks **Create Answer**. `acceptOfferAndCreateAnswer()` exports the compact Base64 Answer token.
+3. **Guest (Second Device)**: Selects **Guest** role, pastes the Offer token, and clicks **Create Answer**. `acceptOfferAndCreateAnswer()` reads the Host's color (`getReceivedOfferHostColor()`) and exports the compact Base64 Answer token.
 4. **Host**: Pastes the Answer token and clicks **Complete** (`acceptAnswerToken()`).
-5. **Direct LAN Sync**: Once `RTCDataChannel` opens, moves (`CTL-AN`) and `PDTL` setups travel directly device-to-device over the local Wi-Fi.
+5. **Direct LAN Sync**: Once `RTCDataChannel` opens, the Host automatically sends `ROLE_ASSIGN`, `GAME_SYNC`, and `MATCH_STATE`, and subsequent moves (`CTL-AN`), pauses/resumes, resignations, and `PDTL` setups travel directly device-to-device over the local Wi-Fi.
 
 ### B. Same-Device Multi-Tab (`BroadcastNetworkTransport`)
 File: `src/adapters/network/broadcastTransport.ts`

@@ -57,3 +57,21 @@ Available only when the **King has not moved** and is **not currently in check**
 - **Checkmate**: `3-0` (White) or `0-3` (Black).
 - **Stalemate**: Awards **2 points** to the player delivering stalemate and **1 point** to the stalemated player (`2-1` or `1-2`).
 - **Draw (`1-1`)**: Mutual agreement, insufficient material, 3-fold/5-fold repetition, or 50/75-move rule without pawn moves or captures.
+
+### Implementation of Official Draw Rules & Search Handling (`src/core/drawRules.ts`, `src/application/alphaBetaSearch.ts`, `src/application/useCases.ts`)
+
+- **Priority Order**: Checkmate (`3-0` / `0-3`) and C'escacs stalemate (`2-1` / `1-2`) **always take priority** over repetition and 50/75-move draw rules.
+- **Insufficient Material**: Strict insufficient material per Dave McCooey's 169-hex endgame classification (`assessMcCooeyEndgame`) ends the game immediately as `1-1`.
+- **Position Repetition (Zobrist 64-bit, PDTL fields 1–4)**:
+  - Uses canonical 64-bit Zobrist keys (`computeZobristKey`) tracking board placement, active turn, `RKRrkr` castling/King's Leap rights, and active en passant / scornful pawn targets, walking backwards in 2-ply steps bounded by `halfmoveClock` (irreversible pawn moves and captures reset the window).
+  - **Threefold repetition** (`count >= 3`, claimable) and **Fivefold repetition** (`count >= 5`, automatic) are detected in `detectHistoryDrawRule` and terminate active matches cleanly in `GameCoordinator`.
+- **50-Move & 75-Move Rules**:
+  - `halfmoveClock` resets to `0` on any pawn move (1-, 2-, 3-step, or 60° oblique) or any capture.
+  - **50-move rule** (`halfmoveClock >= 100`, claimable) and **75-move rule** (`halfmoveClock >= 150`, automatic) end the game as `1-1` whenever the side to move still has at least one legal move.
+- **In-Search Detection & Transposition Table (TT) Safety**:
+  - `searchAlphaBetaWithQuiescence` seeds a `repetitionStack` with the game's prior `positionHistoryKeys` and pushes/pops each child key along the search path.
+  - Before probing the TT or evaluating horizon leaves (`ply > 0`, excluding direct null-move nodes), `negamaxAlphaBeta` treats **2-fold repetition within the current search path** OR **3-fold repetition across game history + search path** OR `halfmoveClock >= 100` as a `0 cp` draw (only after verifying `hasAnyLegalMove(state)` so mate/stalemate still wins).
+  - Because Zobrist keys intentionally exclude `halfmoveClock` and path history, every score derived from a repetition or 50-move hit is tagged `hasPathDependency: true`:
+    - **TT Store Guard**: `LOWER` bounds skip TT storage if `bestHasPathDep`; `EXACT`/`UPPER` bounds skip TT storage if `anyChildHasPathDep`; root `EXACT` skips TT storage if `iterationHasPathDep` (tracked via `ttStoresSkippedForPathDep`).
+    - **Null Move Pruning Guard**: NMP cutoffs are rejected whenever the null-move subtree depended on a repetition or 50-move score (`!nullRes.hasPathDependency`).
+

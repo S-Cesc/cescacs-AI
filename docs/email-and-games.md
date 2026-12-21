@@ -28,6 +28,7 @@ Després de qualsevol jugada (feta clicant el tauler o manualment), `formatMoveF
   - Posició resultant en **PDTL**
   - Transcripció completa de la partida fins al moment
 - Accions disponibles a la UI: **Copy for Email** (copia assumpte + cos al porta-retalls) i **Open Email App** (enllaç `mailto:` preomplert).
+- **Via alternativa en `Human–Human` (`source: 'email'`)**: La pestanya **Play** només es mostra en modes amb participació humana, i dins de `Human–Human` el bloc **Communicate Move by Email** resta disponible com a entrada alternativa per a les jugades del segon jugador fins i tot quan la connexió de xarxa (Host/Guest) limita l'entrada directa del tauler a un sol color.
 - L'opció **Sync manual move to connected remote peer** permet decidir si una jugada introduïda manualment s'ha d'enviar també al rival connectat per xarxa.
 
 ---
@@ -49,7 +50,7 @@ Es pot establir una posició inicial diferent de l'estàndard (`INITIAL_CESCACS_
 
 ## 3. Salvar i carregar posicions (`.pdtl`)
 
-A la pestanya **Position**:
+A la pestanya **Position** *(disponible per desar en `Paused`/`Finished`, i per editar/carregar només en `Paused`/`Finished` quan no s'està connectat com a **Guest**)*:
 - **Save .pdtl**: Descarrega un fitxer de text pla `cescacs-position-m<N>.pdtl` amb la cadena PDTL completa de la posició actual.
 - **Copy PDTL**: Copia la cadena PDTL al porta-retalls.
 - **Load .pdtl**: Carrega un fitxer `.pdtl` o `.txt`, reinicia l'historial des d'aquella posició (marcant `initialPdtl = ""` si coincideix amb la posició per defecte, o amb el PDTL carregat si és personalitzada), actualitza la GUI i sincronitza el rival remot (`PDTL_RESET`).
@@ -85,10 +86,13 @@ També es pot copiar i carregar en format text:
 ```
 *(Si `InitialPDTL` és buit `""` o s'omet la capçalera, s'assumeix la posició inicial per defecte.)*
 
-### Reproducció, validació i joc immediat (GUI i Remot)
+### Regles d'estat, validació i joc immediat (GUI i Remot)
+- **Desar i carregar només en `Paused` o `Finished`**: Tant desar una partida com carregar-ne una de nova (o editar la posició inicial) requereixen que la partida no estigui activa ni calculant (`canSaveGame` / `canLoadGame`). En una connexió **Guest**, la càrrega de partides i l'edició de posició queden bloquejades localment i segueixen les sincronitzacions del **Host** (vegeu `docs/ui-redesign.md`).
+- **Desar moviments al Llibre d'Obertures**: A la pestanya **Openings**, registrar els moviments de la partida actual com a obertura del llibre només està permès en estat **`Paused`** (`canSaveToOpeningBook`).
+
 En carregar una partida (`Choose File` o enganxant JSON/transcripció i prement **Load Game & Continue Playing**):
 1. `GameCoordinator.loadGame` valida la posició inicial (o usa `INITIAL_CESCACS_PDTL` si `initialPdtl` és buit).
-2. Reprodueix i valida **tots** els moviments seqüencialment mitjançant `RuleEngine`. Si algun moviment és il·legal o té error de sintaxi, informa de l'error sense corrompre la partida en curs.
-3. Si tot és vàlid, actualitza `GameState`, `initialPdtl` i `BoardViewModel`.
-4. Si hi ha un rival connectat per xarxa, envia automàticament un missatge **`GAME_SYNC`** amb `{ initialPdtl, moves }`; el rival reprodueix la mateixa seqüència i queda preparat per continuar jugant des d'aquell punt.
-5. Si la connexió de xarxa s'estableix després de carregar la partida, el botó **Sync Current Game (Initial Position + Moves) to Peer** del panell de xarxa envia el paquet `GAME_SYNC` a l'instant.
+2. Reprodueix i valida **tots** els moviments seqüencialment mitjançant `RuleEngine`, reconstruint l'historial de claus Zobrist per a la detecció oficial de repeticions (`src/core/drawRules.ts`). Si algun moviment és il·legal o té error de sintaxi, informa de l'error sense corrompre la partida en curs.
+3. Si tot és vàlid, actualitza `GameState`, `initialPdtl` i `BoardViewModel` (deixant la partida en `paused` o `finished` si ja ha arribat a un resultat terminal).
+4. Si hi ha un **Guest** connectat per xarxa, el Host envia automàticament **`GAME_SYNC`** i **`MATCH_STATE`** perquè ambdues instàncies quedin sincronitzades i preparades per continuar jugant.
+5. Si la connexió de xarxa s'estableix després de carregar la partida, el Host sincronitza automàticament en connectar (i també ho pot forçar manualment amb **Sync Role, Game & Status to Guest**).

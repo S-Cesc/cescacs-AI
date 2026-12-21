@@ -59,13 +59,13 @@ Includes the official 169-hex CTL rule engine, `CTL-AN` / `PDTL` notation codecs
 
 ## Prototype Capabilities
 
-- **Interactive 169-Hex Board**: Full official C'escacs rules (`src/core/ruleEngine.ts`) including triple pawn advances, 60° oblique moves, 30° captures, en passant (`@` / `@@`), scornful pawn capture, knight jump + ride, elephant trunk + legs, Pegasus/Wyvern without ride, 5 King's Leaps, 19 simple + 5 double castlings, regainable promotions, awaiting promotion (`=&`), and forced delayed promotion.
-- **Manual & Email Correspondence Play** (**Play & Email** tab): Enter moves in `CTL-AN` (including numbered email lines such as `1. E7-E13`), copy ready-to-send email drafts, or open a prefilled `mailto:` draft.
-- **Custom Initial Position & `.pdtl` Persistence** (**Setup Position** button & **Position** tab): Edit positions visually on the 169-hex board or via `PDTL` text strings, and save/load standalone `.pdtl` position files.
-- **Full Game Save / Load** (**Game File** tab): Save and reload full games in JSON (`cescacs-game-v1`, with `initialPdtl: ""` when starting from the default position) or `[InitialPDTL "..."]` plain-text transcripts, and immediately continue playing on both GUI and remote interfaces.
-- **Multiplayer Sync** (**Multiplayer Network** panel): Pair via WebRTC LAN P2P, Bluetooth LE GATT, Same-Browser Tabs (`BroadcastChannel`), or an optional WebSocket relay, and synchronize moves (`MOVE`), position setups (`PDTL_RESET`), and loaded games (`GAME_SYNC`).
-- **Variation & Threat Exploration Board** (**Explore Board** button): Open an isolated sandbox hex board forked from the current position to test variations (8+ moves or unlimited depth), view threatened hanging/defended pieces in every position, inspect best pieces/moves for both players, and undo strictly down to the locked root position (see `docs/exploration-sandbox.md`).
-- **CPU / NVIDIA CUDA Batch Evaluation** (**Analysis** tab): Switch at runtime between the local CPU Reference evaluator and the **NVIDIA CUDA (SoA)** worker (`src/adapters/cudaEvaluatorAdapter.ts` + `cuda/cescacs_cuda_server`).
+- **Interactive 169-Hex Board & Official Draw Rules**: Full official C'escacs rules (`src/core/ruleEngine.ts`, `src/core/drawRules.ts`) including triple pawn advances, 60° oblique moves, 30° captures, en passant (`@` / `@@`), scornful pawn capture, knight jump + ride, elephant trunk + legs, Pegasus/Wyvern without ride, 5 King's Leaps, 19 simple + 5 double castlings, regainable promotions, awaiting promotion (`=&`), forced delayed promotion, C'escacs `2-1` stalemate, insufficient material, 3-fold/5-fold Zobrist repetition, and 50/75-move rules (with TT-safe in-search detection).
+- **Four Match Modes & Lifecycle Controls** (`docs/ui-redesign.md`): Switch between **Human–Human**, **Human–Machine**, **Machine–Human**, and **Machine–Machine** (when paused or finished), with `Pause`/`Resume` (plus automatic resume when the human to move plays a move), inline-confirmed `Resign`, `Start`/`Stop` (~750 ms cadence) in Machine–Machine, automatic engine turns with an upper-left `"Computer (...) is thinking..."` indicator keeping the board clearly visible while locked, and `New Game` when finished.
+- **Manual & Email Correspondence Play** (**Play** tab, visible in human modes): Enter moves in `CTL-AN` (including numbered email lines such as `1. E7-E13`), copy ready-to-send email drafts, or open a prefilled `mailto:` draft. In `Human–Human`, **Communicate Move by Email** stays available as an alternate second-player input path.
+- **Custom Initial Position, `.pdtl` & Full Game Save / Load** (**Setup Position**, **Position** & **Game** tabs): Edit positions visually or via `PDTL`, and save/load `.pdtl` files or complete games (`cescacs-game-v1` JSON / `[InitialPDTL "..."]` transcripts) whenever the game is **Paused** or **Finished** (locked on connected Guest instances). Saving current moves into the **Opening Book** is permitted strictly when **Paused**.
+- **Symmetric Host / Guest Multiplayer Sync** (**Multiplayer Network** panel, visible only in `Human–Human`): Pair two instances of this program via WebRTC LAN P2P, Bluetooth LE GATT, Same-Browser Tabs (`BroadcastChannel`), or WebSocket relay; the Host picks White or Black and syncs `ROLE_ASSIGN`, `GAME_SYNC`, `MATCH_STATE`, `MOVE`, and `PDTL_RESET` to the Guest.
+- **Variation & Threat Exploration Board** (**Explore Board** button, visible in human modes): Open an isolated sandbox hex board forked from the current position to test variations (8+ moves or unlimited depth), view threatened hanging/defended pieces in every position, inspect best pieces/moves for both players, and undo strictly down to the locked root position (see `docs/exploration-sandbox.md`).
+- **CPU / NVIDIA CUDA Batch Evaluation** (**Analysis** tab): Switch at runtime between the local CPU Reference evaluator and the **NVIDIA CUDA (SoA)** worker (`src/adapters/cudaEvaluatorAdapter.ts` + `cuda/cescacs_cuda_server`) and inspect scores from automatic engine searches.
 
 ---
 
@@ -79,7 +79,7 @@ make
 ./cescacs_cuda_server 8787
 ```
 
-After upgrading to a newer GPU, run `make clean && make GPU_ARCH=native` to emit native SASS for the new card. Then open **Hex Prototype → Analysis**, choose **NVIDIA CUDA (SoA)**, verify `/health` (`http://127.0.0.1:8787`), and click **Evaluate**. See `docs/cuda-infrastructure.md` for Dual-Xeon NUMA pinning and the binary `CESC` SoA wire specification.
+After upgrading to a newer GPU, run `make clean && make GPU_ARCH=native` to emit native SASS for the new card. Then open **Hex Prototype → Analysis**, choose **NVIDIA CUDA (SoA)**, and verify `/health` (`http://127.0.0.1:8787`) so machine turns run on the GPU backend. See `docs/cuda-infrastructure.md` for Dual-Xeon NUMA pinning and the binary `CESC` SoA wire specification.
 
 ---
 
@@ -106,6 +106,7 @@ After upgrading to a newer GPU, run `make clean && make GPU_ARCH=native` to emit
 │   ├── heuristics-and-learning.md # Heuristic weights, initial values, pins, Quiescence Search & self-learning
 │   ├── ml-pipeline-guide.md   # Step-by-step guide (Catalan) to launch the ML training pipeline
 │   ├── openings-and-endgames.md # Opening book, Zobrist keys & endgame tablebases spec
+│   ├── ui-redesign.md         # Four match modes, lifecycle controls, Host/Guest pairing & UI artifact link
 │   ├── custom-ui.md           # Developer guide (Catalan) for replacing the prototype UI
 │   └── prompt-sequence.md     # Full history of prompts used to guide the construction of this software
 └── src/

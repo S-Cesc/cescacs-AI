@@ -2,6 +2,8 @@
 
 Aquesta guia està pensada per a desenvolupadors humans que vulguin construir la seva pròpia interfície gràfica (Canvas, WebGL, SVG propi, Three.js, React o un altre framework) aprofitant tot el motor de regles, notació, avaluació i xarxa de **C'escacs** sense reescriure lògica de negoci.
 
+*(Per veure l'especificació del redisseny actual del prototip —els 4 modes de partida, cicle de vida `Paused`/`Active`/`Finished` i emparellament Host/Guest—, consulta `docs/ui-redesign.md` i el pla original a [implementation_plan.md](../.aistudio/artifacts/brain/183a6586-adbf-4525-9ff2-cb0a341fa00c/implementation_plan.md).)*
+
 ---
 
 ## 1. La regla d'or: què es queda i què es canvia
@@ -43,10 +45,18 @@ La teva UI **no llegeix mai directament l'estat intern del joc** (`GameState`). 
 - **`gameArchiveJson`**: JSON llest per desar la partida (`{ format: "cescacs-game-v1", initialPdtl, moves, currentPdtl, savedAtIso }`).
 - **`emailDraft`**: Objecte `{ subject, body, mailtoHref }` llest per copiar o obrir al client de correu electrònic amb l'última jugada, el PDTL actual i la transcripció.
 
+### Modes, cicle de vida, xarxa Host/Guest i banderes de capacitat
+- **`gameMode`**: `'human-human' | 'human-machine' | 'machine-human' | 'machine-machine'`.
+- **`matchStatus`**: `'paused' | 'active' | 'finished'`.
+- **`gameOutcome`**: `{ reason: 'checkmate' | 'stalemate' | 'insufficient-material' | 'threefold-repetition' | 'fivefold-repetition' | 'fifty-move' | 'seventy-five-move' | 'resignation', winner: 'w' | 'b' | 'draw', label: string } | null`.
+- **`isComputing`**: `true` mentre el motor calcula la jugada següent (al prototip mostra l'avís a la cantonada superior esquerra del tauler sense vel fosc).
+- **`multiplayer`**: `{ isRemoteConnected, role: 'none' | 'host' | 'guest', hostColor: 'w' | 'b', localColor: 'w' | 'b' | null }`.
+- **Banderes autoritàries de UI**: `hasHuman`, `isGuestConnected`, `canSwitchMode`, `canSaveGame`, `canLoadGame`, `canEditPosition`, `canSaveToOpeningBook`, `canExploreBoard`, `canUsePlayTab`, `canUseMultiplayer`, `canUseEmailMoveInput`, `isBoardLocked`, `boardLockReason`.
+
 ### Controls especials de C'escacs
 - **`availableCastlings`**: Llista d'enrocs simples (`KRK-*`, `KRD-*`) i dobles (`KRR-*`) legals en la posició actual.
 - **`pendingPromotion`**: Quan hi ha una promoció pendent de triar peça (o una promoció forçada d'un peó que estava en espera `=&`), conté `{ from, to, options, isDelayed }`. La teva UI només ha de mostrar les opcions de `options`.
-- **`candidateMoves`**: Resultat de l'avaluació (`[{ move, scoreCentipawns, notation }]`) per pintar fletxes o rànquings de millors jugades.
+- **`candidateMoves`**: Resultat de l'última cerca (`[{ move, scoreCentipawns, notation }]`) per pintar fletxes o rànquings a la pestanya d'anàlisi.
 
 ---
 
@@ -54,20 +64,22 @@ La teva UI **no llegeix mai directament l'estat intern del joc** (`GameState`). 
 
 La teva UI no executa mai regles ni modifica el tauler pel seu compte. Quan l'usuari interactua, simplement crida un mètode dels controladors (`src/adapters/controllers.ts`):
 
-### `BoardController` (interacció visual)
-- `boardController.handleHexClick({ q, line })`: En clicar o tocar un hexcac. El controlador decideix si selecciona la peça, mostra destins legals o completa una jugada/captura.
+### `BoardController` (interacció visual i cicle de vida de partida)
+- `boardController.handleHexClick({ q, line })`: En clicar o tocar un hexcac. Selecciona la peça, mostra destins legals o completa una jugada (amb represa automàtica si la partida era en `paused` i mou l'humà al torn).
 - `boardController.handleConfirmPromotion(pieceType)`: Quan l'usuari escull una peça a `pendingPromotion.options`.
 - `boardController.handleCastling(code)`: Quan l'usuari prem un enroc concret (ex. `"KRD-DE"` o `"KRR-FGG"`).
-- `boardController.handleEvaluateBestMoves()`: Demana a l'`IBatchEvaluator` configurat (CPU o CUDA) que avaluï les jugades legals.
+- `boardController.handleSetGameMode(mode)`: Canvia entre `human-human`, `human-machine`, `machine-human` i `machine-machine` (només en `paused` o `finished`, mai en mode Guest connectat).
+- `boardController.handlePauseGame()` / `handleResumeGame()` / `handleResignGame()` / `handleNewGame()`: Controlen el cicle de vida (`Pause`/`Resume`, `Start`/`Stop` en `machine-machine`, `Resign` i `New Game`).
+- `boardController.handleSetPreferredHostColor(color)` / `handlePrepareNetworkRole(role, offerHostColor?)`: Configura el color del Host o prepara la instància en rol `host` / `guest`.
 - `boardController.createExplorationSnapshot()`: Retorna una còpia aïllada del `GameState` actual per obrir un hexcaquer d'exploració de variants (sense alterar la partida activa ni emetre res per xarxa).
 - `boardController.analyzePositionForBothSides(state, topN)`: Calcula simultàniament les peces amenaçades (`analyzeThreatenedPieces`) i la previsió de millors peces/jugades tant per al jugador actiu com per a l'oponent (`docs/exploration-sandbox.md`).
 
 ### `TextCommandController` (entrada de text, email, posicions i partides)
-- `textController.submitMoveText(rawMove, { broadcast })`: Processa una jugada escrita en `CTL-AN` o copiada d'un email (accepta prefixos `1.` / `12...`, ex. `"1. E7-E13"`, `"JF6×G9"`, `"KRD-DE"`, `"F28=D"`). Per defecte `broadcast` és `true`.
-- `textController.applySetupText(pdtlRaw, broadcast)`: Valida i carrega una posició inicial en format `PDTL` (reiniciant l'historial i marcant `initialPdtl`).
-- `textController.loadGameText(rawArchive, broadcast)`: Analitza i reprodueix una partida completa des d'un JSON (`cescacs-game-v1`) o una transcripció `[InitialPDTL "..."]` + jugades.
+- `textController.submitMoveText(rawMove, { broadcast, source })`: Processa una jugada escrita en `CTL-AN` o copiada d'un email (`source: 'manual' | 'email'`, on `'email'` actua com a entrada alternativa en `human-human`). Accepta prefixos `1.` / `12...` (ex. `"1. E7-E13"`, `"JF6×G9"`, `"KRD-DE"`, `"F28=D"`).
+- `textController.applySetupText(pdtlRaw, broadcast)`: Valida i carrega una posició inicial en format `PDTL` (només quan `canEditPosition` és `true`).
+- `textController.loadGameText(rawArchive, broadcast)`: Analitza i reprodueix una partida completa des d'un JSON (`cescacs-game-v1`) o una transcripció `[InitialPDTL "..."]` + jugades (només quan `canLoadGame` és `true`).
 - `textController.loadGame(initialPdtl, moves, broadcast)`: Carrega i valida programàticament una posició inicial opcional (`""` per defecte) i una llista de jugades `CTL-AN`.
-- `textController.syncGameToPeer()`: Envia la partida activa completa (`GAME_SYNC`: `initialPdtl` + `moves`) al rival connectat per xarxa.
+- `textController.syncGameToPeer()`: Envia `ROLE_ASSIGN`, `GAME_SYNC` i `MATCH_STATE` al Guest connectat per xarxa.
 
 ---
 
@@ -80,12 +92,12 @@ Si substitueixes `src/infrastructure/NetworkPanel.tsx` per la teva pròpia UI de
 - **Escoltar l'estat de la connexió**:
   `switchableTransport.subscribeState((state) => ...)` retorna `{ adapterName, status: 'idle' | 'connecting' | 'connected' | 'error', detail }`.
 - **Operacions de cada transport**:
-  - **Wi-Fi LAN P2P (`webRtcTransport`)**: `createOfferToken()`, `acceptOfferAndCreateAnswer(offer)`, `acceptAnswerToken(answer)`, `disconnect()`.
+  - **Wi-Fi LAN P2P (`webRtcTransport`)**: `createOfferToken(hostColor?)`, `acceptOfferAndCreateAnswer(offer)`, `getReceivedOfferHostColor()`, `acceptAnswerToken(answer)`, `disconnect()`.
   - **Bluetooth LE (`bluetoothTransport`)**: `connect()`, `disconnect()` i `WebBluetoothNetworkTransport.isSupported()`.
   - **Mateix navegador (`broadcastTransport`)**: `connect()`, `disconnect()`.
   - **Relay WebSocket (`webSocketTransport`)**: `connect('ws://...')`, `disconnect()`.
 
-No cal fer res manualment per enviar o rebre jugades: `GameCoordinator` ja envia automàticament les jugades locals (`MOVE`), els canvis de posició (`PDTL_RESET`) i les partides carregades (`GAME_SYNC`), i valida totes les dades rebudes abans d'actualitzar el `BoardViewModel`. Si connectes dues pantalles després d'haver carregat o editat una partida localment, només cal cridar `textController.syncGameToPeer()`.
+No cal fer res manualment per enviar o rebre jugades: `GameCoordinator` ja sincronitza automàticament les jugades locals (`MOVE`), l'assignació de rol Host/Guest (`ROLE_ASSIGN`), l'estat de partida (`MATCH_STATE`), els canvis de posició (`PDTL_RESET`) i les partides carregades (`GAME_SYNC`), i valida totes les dades rebudes abans d'actualitzar el `BoardViewModel`. Si vols forçar una resincronització manual des del Host, només cal cridar `textController.syncGameToPeer()`.
 
 ---
 

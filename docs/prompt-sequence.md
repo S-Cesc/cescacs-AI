@@ -1133,3 +1133,54 @@ Ran for 22s
 
 I have added both Usual-search-optimizations.md (at the repository root, noting the search optimization reference and prototype implementation checklist) and docs/prompt-sequence.md (noting the full history of prompts used to build the software) to the Architecture & Documentation tree in README.md.
 
+---
+
+<mark>Now I want to make some changes in the UI. The main interface will allow to choose four options (human-human, human-machine, machine-human and machine-machine). The "explore board" option will be available on the three different options with human participation. "Evaluate moves" won't be visible in the main board interface, but there will be a signal while computer is computing next move and the board interface remains locked. The diffent options to enter moves (the play tab) will only be visible when human takes part in the game. The multiplayer network will be only visible on human-human games, and guest connected should be identified as white or else as black, remaining the other inputs for the remaining player color, except for "Communicate Move by Email", an alternate way for human-human second player move inputs. Game must be finished or paused before loading a new one; there will be a "pause" button and a "resign" button available when human takes part. The pause button will change into a "resume" button when the game is paused. A move from the human playing white will be used as "authomatic resume", and only the game in paused state can be saved, or load a new game. Also save the moves as an opening for the book will only be allowed in a paused game.
+
+Please, explain me the plan for the changes in the UI accordly, ask me any question, but do not apply any changes before everything gets confirmed</mark>
+
+Es van plantejar 5 preguntes de clarificació (Planning Mode) sobre: (1) estats que permeten desar i carregar partides, (2) control de les partides machine-machine, (3) assignació de colors White/Black en xarxa human-human, (4) regles de canvi entre els 4 modes durant una partida i (5) quin jugador humà dispara la represa automàtica en pausa. No es va aplicar cap canvi al codi abans de la confirmació.
+
+---
+
+<mark>Clarifying answers:
+- Q: Which game states should allow saving the current game and loading a new game? → A: Both save and load when paused or finished
+- Q: In machine-machine mode, how should the user control the match? → A: Start/Stop button with short delay between moves
+- Q: In human-human network games, how should White and Black be assigned? → A: Host picks own color; guest gets the other
+- Q: What should happen if the user switches between the four modes during an active game? → A: Allow switching only when paused or finished
+- Q: When a game is paused, which human move should trigger automatic resume? → A: A move by whichever human player is to move</mark>
+
+Es va generar el pla d'implementació detallat a l'artifact [implementation_plan.md](../.aistudio/artifacts/brain/183a6586-adbf-4525-9ff2-cb0a341fa00c/implementation_plan.md) per a revisió abans d'iniciar els canvis.
+
+---
+
+<mark>Comments on artifact implementation_plan.md:
+- Selection "remote P2P two-player": "The UI must also be able to run in guest mode, communicating moves by network"
+- Selection "remote peer": "It seems there are no specification about the program acting as remote peer"
+There is no reference to the program being used as guest. The remote peer shoud be an other instance of the program. Some additional explanations wold be needed to build light weigth instances of the program, but let me delay such instructions.</mark>
+
+Es va revisar el pla d'implementació ([implementation_plan.md](../.aistudio/artifacts/brain/183a6586-adbf-4525-9ff2-cb0a341fa00c/implementation_plan.md)) per incorporar explícitament el mode **Guest** simètric (dues instàncies d'aquest mateix programa comunicant-se per xarxa mitjançant `ROLE_ASSIGN`, `GAME_SYNC`, `MATCH_STATE`, `MOVE` i `PDTL_RESET`, amb bloqueig de configuració local al Guest fins a la desconnexió i deixant aparcada per més endavant l'especificació d'instàncies lleugeres).
+
+---
+
+<mark>Proceed</mark>
+
+Es va implementar íntegrament el redisseny de la UI i el cicle de vida de partida (documentat a `docs/ui-redesign.md` i [implementation_plan.md](../.aistudio/artifacts/brain/183a6586-adbf-4525-9ff2-cb0a341fa00c/implementation_plan.md)): selector dels 4 modes bloquejat fora de `paused`/`finished`, màquina d'estats (`paused` per defecte a la jugada 0, `active`, `finished`), represa automàtica en moure l'humà al torn, botons `Pause`/`Resume` i `Resign` amb confirmació en línia, bucle `Start`/`Stop` (~750 ms) per a `machine-machine`, eliminació de `Evaluate Moves` a la capçalera, bloqueig de tauler durant el càlcul automàtic, visibilitat condicional d'`Explore Board`, pestanya `Play` i panell `Multiplayer Network`, emparellament simètric **Host / Guest** sobre els 4 transports, entrada alternativa `Communicate Move by Email`, desat/càrrega només en `paused`/`finished` i registre d'obertures estrictament en `paused`.
+
+---
+
+<mark>Please, place the "Computer (...) is thinking..." message in the upper left of the square containing the hextilled chequerboard, in order to let see people the current positions in the hextilled chequerboard.</mark>
+
+Es va reubicar l'avís `"Computer (White/Black) is thinking..."` a la cantonada superior esquerra del contenidor del tauler (`absolute top-0 left-0 z-10`) i es va eliminar el vel/opacitat central perquè tots els hexcacs i peces siguin plenament visibles mentre la interfície resta bloquejada durant el càlcul.
+
+---
+
+<mark>En els jocs machine-machine existeix tendència a caure en un bucle, repetint la mateixa jugada una i una altra vegada. Existeix alguna tècnica per evitar-ho, a més de la limitació que incorporen les regles (regla que crec que encara no és considerada).</mark>
+
+Es van explicar les causes dels bucles deterministes en partides `machine-machine` i les tècniques habituals complementàries a les regles oficials: detecció de repeticions dins de la cerca amb protecció de la TT, factor de *contempt* (puntuació de taules no nul·la segons avantatge o color), aleatorització controlada en el llibre d'obertures (temperatura), petit soroll a l'arrel (*multi-PV* / selecció entre jugades quasi equivalents) i penalització explícita de repeticions recents.
+
+---
+
+<mark>Si us plau, implementa les regles oficials de repetició i límit de jugades. Detecta la repetició dins la cerca, anant amb compte amb la TT.</mark>
+
+S'han implementat les regles oficials de taules de C'escacs (`src/core/drawRules.ts`, `src/application/useCases.ts`) —repetició triple (reclamable) i quíntuple (automàtica), i regla de 50 jugades (`halfmoveClock >= 100`) i 75 jugades (`halfmoveClock >= 150`) sense moviments de peó ni captures, sempre amb prioritat del mat i l'ofegat `2-1`— i s'ha integrat la detecció dins la cerca alfa-beta (`src/application/alphaBetaSearch.ts`): comprovació de repetició (doble dins el camí de cerca o triple acumulada amb l'historial) i de `halfmoveClock >= 100` abans de consultar la TT, propagació de `hasPathDependency` perquè les puntuacions dependents del camí o del rellotge no contaminin la TT ni validin talls de moviment nul (NMP).

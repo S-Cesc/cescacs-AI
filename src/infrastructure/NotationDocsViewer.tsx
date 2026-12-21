@@ -10,6 +10,7 @@ import networkingMarkdown from '../../docs/networking.md?raw';
 import notationMarkdown from '../../docs/notation.md?raw';
 import openingsEndgamesMarkdown from '../../docs/openings-and-endgames.md?raw';
 import rulesMarkdown from '../../docs/rules.md?raw';
+import uiRedesignMarkdown from '../../docs/ui-redesign.md?raw';
 
 type DocTab =
   | 'notation'
@@ -21,6 +22,7 @@ type DocTab =
   | 'heuristics'
   | 'ml-pipeline'
   | 'openings-endgames'
+  | 'ui-redesign'
   | 'custom-ui';
 
 const DOC_MAP: Record<DocTab, { filename: string; content: string }> = {
@@ -36,6 +38,7 @@ const DOC_MAP: Record<DocTab, { filename: string; content: string }> = {
     filename: 'openings-and-endgames.md',
     content: openingsEndgamesMarkdown,
   },
+  'ui-redesign': { filename: 'ui-redesign.md', content: uiRedesignMarkdown },
   'custom-ui': { filename: 'custom-ui.md', content: customUiMarkdown },
 };
 
@@ -83,6 +86,7 @@ export const NotationDocsViewer: React.FC = () => {
                 ['heuristics', 'docs/heuristics-and-learning.md'],
                 ['ml-pipeline', 'docs/ml-pipeline-guide.md'],
                 ['openings-endgames', 'docs/openings-and-endgames.md'],
+                ['ui-redesign', 'docs/ui-redesign.md'],
                 ['custom-ui', 'docs/custom-ui.md'],
               ] as const
             ).map(([key, label]) => (
