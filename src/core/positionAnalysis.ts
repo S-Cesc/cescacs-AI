@@ -1,6 +1,6 @@
 import { GameState, HexPiece, PieceColor, PieceType, opponentOf } from './gameState';
 import { HexCoord, hexKey, parseCtl } from './hexCoords';
-import { doesPieceAttackHex, generateAllLegalMoves } from './ruleEngine';
+import { doesPieceAttackHex, generateLegalMovesFrom } from './ruleEngine';
 
 export interface ThreatAttackerInfo {
   readonly hexKey: string;
@@ -59,21 +59,27 @@ export function analyzeThreatenedPieces(state: GameState): BoardThreatAnalysis {
   const specialCaptureAttackersByVictimHex = new Map<string, ThreatAttackerInfo[]>();
 
   // Include active en-passant (@ / @@) and scornful pawn captures as immediate threats
+  // Scan only pawns of the active side instead of generating legal moves for all pieces
   if (state.enPassantField && state.enPassantField !== '-' && state.enPassantField !== '‐') {
-    const legalMoves = generateAllLegalMoves(state);
-    for (const move of legalMoves) {
-      if ((move.isEnPassant || move.isScornfulCapture) && move.capturedHex) {
-        const victimKey = hexKey(move.capturedHex);
-        const list = specialCaptureAttackersByVictimHex.get(victimKey) ?? [];
-        const attackerKey = hexKey(move.from);
-        if (!list.some((a) => a.hexKey === attackerKey)) {
-          list.push({
-            hexKey: attackerKey,
-            coord: move.from,
-            piece: move.piece,
-            viaSpecialRule: move.isEnPassant ? 'en-passant' : 'scornful',
-          });
-          specialCaptureAttackersByVictimHex.set(victimKey, list);
+    for (const [key, piece] of state.board.entries()) {
+      if (piece.color !== state.turn || piece.type !== 'P') continue;
+      const from = parseCtl(key);
+      if (!from) continue;
+      const pawnMoves = generateLegalMovesFrom(state, from);
+      for (const move of pawnMoves) {
+        if ((move.isEnPassant || move.isScornfulCapture) && move.capturedHex) {
+          const victimKey = hexKey(move.capturedHex);
+          const list = specialCaptureAttackersByVictimHex.get(victimKey) ?? [];
+          const attackerKey = hexKey(move.from);
+          if (!list.some((a) => a.hexKey === attackerKey)) {
+            list.push({
+              hexKey: attackerKey,
+              coord: move.from,
+              piece: move.piece,
+              viaSpecialRule: move.isEnPassant ? 'en-passant' : 'scornful',
+            });
+            specialCaptureAttackersByVictimHex.set(victimKey, list);
+          }
         }
       }
     }

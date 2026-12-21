@@ -1,17 +1,20 @@
-# C'escacs — Variation & Threat Exploration Sandbox (`Explore Board`)
+# C'escacs — Variation & Threat Exploration Sandbox (`Explore Board` & `Explore Game`)
 
-This document describes the interactive **Variation & Threat Exploration Board** (**Explore Board**) built into the C'escacs GUI. It enables players to branch an isolated sandbox hex board directly from the active game position, test lines at configurable or unlimited depth, inspect all threatened pieces at every step, preview the best pieces to move next for **both** players, and step back without ever modifying or rewinding past the live game state.
+This document describes the interactive **Variation & Threat Exploration Board** (**Explore Board**) and full-game replay/branching mode (**Explore Game**) built into the C'escacs GUI. Both let players inspect all threatened pieces at every step, preview the best pieces to move next for **both** players, and test isolated lines without ever mutating the live game state.
 
 ---
 
 ## 1. Functional Capabilities
 
-### 1.1 Isolated Root Snapshot
-- Clicking **Explore Board** in the main prototype toolbar (`HexBoardUI`) invokes `boardController.createExplorationSnapshot()`, which deep-clones the active `GameState` (`board` map and `history`) at depth `0` (`Root`).
-- The exploration modal operates strictly locally in memory:
-  - It **never** mutates the live `GameCoordinator` state.
-  - It **never** dispatches `MOVE`, `PDTL_RESET`, or `GAME_SYNC` messages over `INetworkTransport`.
-  - Closing the modal (`Close` button or `Escape` key) returns immediately to the undisturbed live game.
+### 1.1 Isolated Root Snapshot (`Explore Board`) vs Full-Game Timeline (`Explore Game`)
+- **Explore Board**: Clicking **Explore Board** invokes `boardController.createExplorationSnapshot()`, deep-cloning the active `GameState` at depth `0` (`Root`) so you can branch forward without stepping earlier than the current position.
+- **Explore Game**: Clicking **Explore Game** (enabled when `matchStatus !== 'active' && !isComputing && history.length > 0`, i.e., once a game has started or been loaded and is paused or finished) invokes `boardController.createGameExplorationTimeline()`, replaying the game from its initial PDTL (`0. Start`) through all recorded moves.
+  - Opens directly at the **initial position of the game (`ply 0`)** with the exact same interactive board, threat highlights, and dual-player forecast as **Explore Board**.
+  - Provides **Prev** / **Next** controls (and `ArrowLeft` / `ArrowRight` keyboard shortcuts), **Start**, direct click-to-jump on any move in **Recorded Game Timeline**, and seamless **variation branching** from any move (with a **Game Line** button to return to the recorded game).
+- Both modes operate strictly locally in memory:
+  - They **never** mutate the live `GameCoordinator` state.
+  - They **never** dispatch `MOVE`, `PDTL_RESET`, or `GAME_SYNC` messages over `INetworkTransport`.
+  - Closing the modal (`Close` button or `Escape` key) returns immediately to the undisturbed game.
 
 ### 1.2 Exploration Depth & Strictly Root-Locked Undo
 - **Configurable Depth Limit**:
@@ -48,9 +51,9 @@ Threat analysis runs **synchronously (`0 ms` lag)** on every move, undo, or jump
 
 ---
 
-## 3. Dual-Player Next-Move Forecast (Active & Opponent)
+## 3. On-Demand Dual-Player Next-Move Forecast (Active & Opponent)
 
-At every sandbox step, `ExplorationBoardModal` triggers `boardController.analyzePositionForBothSides(currentState, 5)` (`src/application/explorationService.ts`):
+Stepping forward or backward through moves never runs Alpha-Beta automatically—both **Explore Board** and **Explore Game** stay instant (`< 2 ms` per step, with castling, delayed promotions, and en-passant threats computed via targeted lookups instead of full legal-move scans). When the player clicks **Suggest Moves** (in the header toolbar or the **Next-Move Forecast** panel), `ExplorationBoardModal` triggers `boardController.analyzePositionForBothSides(currentState, 5)` (`src/application/explorationService.ts`) and caches the result per PDTL position so revisiting that ply restores suggestions immediately:
 
 1. **Alpha-Beta + Horizon Quiescence Evaluation (`searchAlphaBetaWithQuiescence`)**:
    - Runs Iterative Deepening Alpha-Beta search (`maxDepth: 3`, `450ms` budget) for the **side to move** (`activeSideForecast`).
@@ -62,8 +65,9 @@ At every sandbox step, `ExplorationBoardModal` triggers `boardController.analyze
    - Draws **two distinct board arrows** (with an optional toggle for the opponent arrow):
      - **Solid Teal (`#0F766E`)**: Active player's #1 best next move.
      - **Dashed Indigo (`#4338CA`)**: Opponent's #1 best next move / primary threat.
-3. **Race-Condition Safety**:
-   - An incrementing request sequence guard (`analysisSeqRef`) discards stale async evaluator results if the player clicks or undoes rapidly.
+   - **Checkmate (`#`) Termination**: When the current position is checkmate (`#`), both next-move arrows and the opponent/winner forecast are suppressed (`topMoves: []`, `bestPieces: []`), **Suggest Moves** is disabled, and the header displays the standard C'escacs check/checkmate symbol (`#`, `++`, `+^`, `+∞`).
+3. **Race-Condition Safety & Per-Position Cache**:
+   - An incrementing request sequence guard (`analysisSeqRef`) discards stale async evaluator results if the player steps away while a requested evaluation is running, and a PDTL-keyed `Map` restores previously requested suggestions in `0 ms`.
 
 ---
 
@@ -73,7 +77,7 @@ At every sandbox step, `ExplorationBoardModal` triggers `boardController.analyze
 | :--- | :--- | :--- |
 | **01. Domain** | `src/core/positionAnalysis.ts` | Pure `analyzeThreatenedPieces` and `getAttackersOfHex` (reusing exported `doesPieceAttackHex` in `src/core/ruleEngine.ts`). Zero outer dependencies. |
 | **02. Application** | `src/application/explorationService.ts` | Pure `analyzeExplorationPosition` orchestrating `IBatchEvaluator` for both active and opponent moves + piece grouping. |
-| **02. Application** | `src/application/useCases.ts` | `GameCoordinator.getStateSnapshot()`, `getEvaluatorInfo()`, and `analyzePositionForBothSides()`. |
-| **03. Adapters** | `src/adapters/controllers.ts` | `BoardController.createExplorationSnapshot()`, `getEvaluatorInfo()`, and `analyzePositionForBothSides()`. |
-| **04. Infrastructure** | `src/infrastructure/ExplorationBoardModal.tsx` | Isolated exploration modal UI, SVG threat/arrow overlays, depth cap selector, root-locked undo stack, and dual forecast panels. |
-| **04. Infrastructure** | `src/infrastructure/HexBoardUI.tsx` | **Explore Board** toolbar button and modal lifecycle trigger. |
+| **02. Application** | `src/application/useCases.ts` | `GameCoordinator.getStateSnapshot()`, `createGameExplorationTimeline()`, `getEvaluatorInfo()`, and `analyzePositionForBothSides()`. |
+| **03. Adapters** | `src/adapters/controllers.ts` | `BoardController.createExplorationSnapshot()`, `createGameExplorationTimeline()`, `getEvaluatorInfo()`, and `analyzePositionForBothSides()`. |
+| **04. Infrastructure** | `src/infrastructure/ExplorationBoardModal.tsx` | Isolated exploration modal UI supporting both `board` (root-locked) and `game` (full-game replay + branching) modes, SVG threat/arrow overlays, depth cap selector, and dual forecast panels. |
+| **04. Infrastructure** | `src/infrastructure/HexBoardUI.tsx` | **Explore Board** and **Explore Game** toolbar buttons and modal lifecycle trigger. |

@@ -1229,3 +1229,59 @@ Gemini 4 Neon
 Ran for ~3min 50s (2026-12-21 02:44:11–02:48:00 -08:00)
 
 S'ha afegit el desenllaç de taules pactades (`agreed-draw`, resultat oficial `1-1`) tant al format JSON de partides (`cescacs-game-v1`) —conservant-lo en recarregar mentre **Explore Board** continua disponible per analitzar continuacions— com a la barra de controls de partida. En mode `human-human` local permet pactar taules amb confirmació en línia, en xarxa (Host/Guest) afegeix el protocol complet d'oferta, acceptació i rebuig (`DRAW_OFFER`), i contra la màquina el motor avalua la posició per acceptar o rebutjar l'oferta.
+
+---
+
+<mark>S'ha de poder salvar una partida com a una seqüència de moviments en un fitxer ASCII. El format JSON és només un format específic d'aquest programa. Tens dos exemples del format en "@/doc/example"; són partides no acabades que podrien incloure l'etiqueta [Result "*"]. En la finalització ha d'apareixer una línia addicional en una etiqueta [Result <resultat>] amb el resultat oficial (1-1, 3-0...). Opcionalment una línia addicional a continuació amb una etiqueta pot incloure el motiu, com el cas agreed-draw que hem comentat anteriorment. Poden existir altres etiquetes, típicament etiquetes inicials d'identificació de la partida, i també és comú incloure l'etiqueta del resultat en l'inici. És important l'etiqueta PDTL, particularment per a partides que s'han interromput i es continuen. També pot incloure una etiqueta PDTL-end, per facilitar la visualització de l'estat final. La etiqueta PDTL-end és important per a partides que queden interrompudes [Result (*)]. Cada moviment pot incloure un signe de valoració "??", "?", "?!", "!?", "!", i "!!". A més, es poden incloure comentaris, que s'escriuen entre claus "{" i "}", i, com que els comentaris poden incloure jugades, poden existir comentaris dins dels comentaris. En el fitxer "https://cescacs.orgfree.com/ca/notation.html", disponible en anglés en "https://cescacs.orgfree.com/en/notation.html" n'hi ha els detalls de la notació. En les partides que escriguis t'identificaràs com a [Annotator "Cescacs-AI"], i els identificadors de les partides (etiqueta Id) sempre tindran aquest prefix, i a continuació un valor únic.</mark>
+
+<mark>Tens 10 exemples en la carpeta "/doc/example/". Verifica tots els exemples existents.</mark>
+Gemini 4 Neon
+Ran for ~5min 15s (2026-12-21 04:07:17–04:12:30 -08:00)
+
+S'ha implementat el desat i càrrega de partides en el format de text oficial **CTL-PGN** (ASCII/UTF-8, amb `[Variant "C'escacs"]`, `[Annotator "Cescacs-AI"]`, `[Id "Cescacs-AI-..."]` únic per partida, `[PDTL "..."]` quan hi ha posició inicial personalitzada, `[Result "..."]` inicial i final, `[Termination "<motiu>"]` opcional —com `agreed-draw`— i `[PDTL-end "..."]`), mantenint el JSON com a format secundari del programa. El lector admet totes les etiquetes oficials (`PDTL`/`DPTL`/`PDTL-end`/`Redefine`), comentaris niats `{ ... { ... } ... }`, variants `( ... )` i tots els signes de valoració (`??`, `?`, `?!`, `!?`, `!`, `!!`).
+
+En verificar els 10 exemples de `docs/example/`, **9 de 10** (`game1`–`game2` i `game4`–`game10`) es llegeixen i reprodueixen íntegrament sense errors legals; s'hi han detectat dues errades d'origen als fitxers: `game3.txt` conté jugades il·legals (`2. EE5-E11` —l'Elefant avança com a màxim 2 hexcacs— i `3. G7-E13`, probablement `EE5-E9` i `G7-G13`), i `game7.txt`/`game8.txt` porten `[Result "0-3"]` a la capçalera tot i que són mat de les Blanques (`DC19-E25#`, `3-0`, corregit automàticament pel motor en carregar).
+
+---
+
+<mark>Vull una opció semblant a "explore board" que permet explorar la partida sencera des de l'inici. Aquesta opció, idéntica a "explore board" però que es dirà "explore game", hi serà disponible una vegada iniciada/carregada una partida. No serà disponible en una partida no començada, i només hi serà disponible quan el joc es troba en pausa.</mark>
+Gemini 4 Neon
+Ran for ~2min 55s (2026-12-21 04:59:05–05:02:00 -08:00)
+
+S'ha afegit el botó **Explore Game** al costat d'**Explore Board**, disponible únicament quan la partida ja té jugades (iniciada o carregada) i es troba estrictament en pausa (`canExploreGame`). Obre el mateix entorn aïllat d'anàlisi d'amenaces i previsions per a ambdós jugadors però des de la posició inicial de la partida, amb navegació pas a pas (**Prev** / **Next**, fletxes del teclat `←`/`→`, salt directe a qualsevol jugada) i ramificació de variants des de qualsevol punt sense alterar la partida en pausa.
+
+---
+
+<mark>Si carrego un joc que ha finalitzat el butó "Explore Game" no és actiu. Corregeix-ho</mark>
+Gemini 4 Neon
+Ran for ~40s (2026-12-21 05:20:50–05:21:30 -08:00)
+
+Corregit: el botó **Explore Game** ara queda habilitat tant en estat en pausa (`paused`) com en partides finalitzades (`finished`), sempre que hi hagi almenys una jugada registrada (iniciada o carregada) i la partida no estigui activa ni calculant.
+
+---
+
+<mark>En l'estat es mostra "check", però hauria de mostrar la notació estàndard, diferenciant el tipus d'escac. Això és molt molest en el cas de "mat", que hauria de ser "#", però també és d'agrair la notació "+^" i "+∞"</mark>
+
+<mark>En "Explore Board" i "Explore Game" no s'ha de dibuixar la següent jugada una vegada s'ha arribat a un "mat". Obviament el jugador perdedor no té jugades possibles, però es mostra una próxima "possible jugada" del guanyador, que no s'hauria de mostrar.</mark>
+Gemini 4 Neon
+Ran for ~4min 15s (2026-12-21 05:27:40–05:31:55 -08:00)
+
+S'ha substituït el text genèric «Check» de la barra d'estat (tant al tauler principal com a **Explore Board** i **Explore Game**) per la notació estàndard de C'escacs segons el tipus d'escac: **`#`** (escac i mat), **`++`** (escac doble), **`+^`** (escac adjacent o de salt de cavall) i **`+∞`** (escac a distància). A més, a **Explore Board** i **Explore Game**, quan s'arriba a una posició d'escac i mat (`#`), ja no es dibuixa cap fletxa de jugada següent ni es calcula ni mostra cap previsió de jugada del guanyador.
+
+---
+
+<mark>La recomanació de moviment ha de tenir sempre en consideració el cas d'escac; un rei en escac força el moviment a un moviment que evita l'escac.</mark>
+
+<mark>Sí, crec que aquest cas ja era correcte.</mark>
+Gemini 4 Neon
+Ran for ~40s (2026-12-21 05:41:41–05:48:40 -08:00)
+
+Confirmat: les recomanacions de moviment (tant del motor principal com d'**Explore Board** i **Explore Game**) sempre parteixen de `generateAllLegalMoves(state)`, que descarta qualsevol jugada que deixi el propi rei en escac. Això s'ha verificat sobre les posicions d'escac (`+^`, `+∞`) dels exemples oficials, i en tots els casos la jugada recomanada per al bàndol actiu evita l'escac.
+
+---
+
+<mark>En "Explore Board" i "Explore Game" és molt lent avançar a les següents jugades, i encara més lent retrocedir. Sembla que fa càlculs innecessaris. Es pot optimitzar? Sugerencia: no calcular els moviments sugerits si no es demana, i això requereix un butó addicional per demanar els moviments sugerits.</mark>
+Gemini 4 Neon
+Ran for ~1min 30s (2026-12-21 05:51:19–05:52:50 -08:00)
+
+Optimitzat: a **Explore Board** i **Explore Game** els moviments suggerits ja no es calculen automàticament en cada pas, sinó només sota demanda amb el nou botó **Suggest Moves** (disponible a la barra superior i al panell de previsions, amb memòria cau per posició per recuperar-los a l'instant si hi tornes). A més, s'han eliminat les crides innecessàries a `generateAllLegalMoves` en cada avanç o retrocés (enrocs, promocions diferides i amenaces al pas/menyspreu), de manera que avançar i retrocedir ara és instantani.

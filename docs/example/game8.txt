@@ -3,7 +3,7 @@
 [Annotator "Cescacs"]
 [AnnotatorId "0001"]
 [Date "2020-07-20"]
-[Result "0-3"]
+[Result "3-0"]
 [DPTL "/28:v/27:1k/26:1jg/25:r1nr/24:pejep/23:pp2pp/22:2pjp2/21:4p3/11:3J4/9:4J3/8:3G3/7:2NN1P2/6:2P1Pd1/5:PPG2g/4:PE1EP/3:R3/2:2R/1:DK/0:V/ b KRrkr - 2"]
 
 { Don't remember move was the 20th; DPTL without move number }

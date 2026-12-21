@@ -158,6 +158,8 @@ PDTL encodes a complete board position in **6 space-separated fields**:
 - **Piece Letter Redefinition (`[Redefine "..."]`)**:
   - Must appear right before `[PDTL "..."]` (if present) or as the final tag, since it affects both PDTL and CTL-AN.
   - Examples: `[Redefine "A@J, C@N, T@R"]` (Catalan/Spanish/Italian), `[Redefine "B@J, Q@D, W@V"]` (English).
-- **Initial Position Tag**: `[PDTL "..."]` (always the last tag before moves).
-- **Comments & Variations**: `{ free comment }` and recursive variations `( ... )`.
-- **Minimal Reader Requirement**: Must verify `[Variant "C'escacs"]`, process or reject `[PDTL]`/`[Redefine]`, and validate **algebraic coherence** of CTL-AN moves (valid CTL coordinates, piece present at origin, valid target/capture occupancy). Comments, variations, and `[Redefine]` tags can be stripped beforehand via `noredefines.sed` + parentheses filtering.
+- **Initial & Final Position Tags**: `[PDTL "..."]` (or Catalan `[DPTL "..."]`, placed as the last header tag before moves when starting from a custom/interrupted position) and optional `[PDTL-end "..."]` after the final `[Result "..."]` tag (especially useful for interrupted games `[Result "*"]`).
+- **Finalization Tags**: Final `[Result "..."]` line (`3-0`, `0-3`, `2-1`, `1-2`, `1-1`, or `*`), optionally followed by `[Termination "<reason>"]` (e.g., `agreed-draw`, `resignation`, `checkmate`, `stalemate`, `threefold-repetition`, `fifty-move`).
+- **Program Identification (`Cescacs-AI`)**: Games written by this program always include `[Annotator "Cescacs-AI"]` and a unique `[Id "Cescacs-AI-..."]`.
+- **Comments & Variations**: `{ free comment }` (including nested `{ ... { ... } ... }` comments when comments contain annotated moves) and recursive variations `( ... )`.
+- **Minimal Reader Requirement**: Must verify `[Variant "C'escacs"]`, process or reject `[PDTL]`/`[DPTL]`/`[Redefine]`, ignore nested comments/variations and assessment marks (`??`, `?`, `?!`, `!?`, `!`, `!!`), and validate **algebraic coherence** of CTL-AN moves (valid CTL coordinates, piece present at origin, valid target/capture occupancy).

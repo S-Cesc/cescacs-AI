@@ -3,7 +3,7 @@
 [Annotator "Cescacs"]
 [AnnotatorId "0001"]
 [Date "2020-07-20"]
-[Result "0-3"]
+[Result "3-0"]
 1. E7-E13, E21-E15
 2. F8-F12, F20-F16
 3. E13×F16, E15×F12

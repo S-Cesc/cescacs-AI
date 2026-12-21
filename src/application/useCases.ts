@@ -1,5 +1,9 @@
 import { detectHistoryDrawRule, rebuildPositionHistoryKeys } from '../core/drawRules';
-import { normalizeInitialPdtl, parseGameArchive } from '../core/gameArchive';
+import {
+  generateCescacsAiGameId,
+  normalizeInitialPdtl,
+  parseGameArchive,
+} from '../core/gameArchive';
 import { GameState, INITIAL_CESCACS_PDTL, Move, PieceColor, PieceType } from '../core/gameState';
 import { HexCoord, hexEqual, hexKey } from '../core/hexCoords';
 import {
@@ -9,6 +13,7 @@ import {
   serializePdtl,
 } from '../core/notation';
 import {
+  applyMoveUnchecked,
   generateAllLegalMoves,
   generateLegalMovesFrom,
   isKingInCheck,
@@ -26,6 +31,7 @@ import { TranspositionTable } from './transpositionTable';
 import {
   AvailableCastlingViewModel,
   CandidateMoveScore,
+  ExplorationTimelineNode,
   GameMode,
   GameOutcome,
   IBatchEvaluator,
@@ -93,6 +99,7 @@ function detectTerminalOutcome(
 
 export class GameCoordinator {
   private state: GameState;
+  private gameId: string = generateCescacsAiGameId();
   private initialPdtl: string;
   private positionKeys: bigint[] = [];
   private selectedHex: HexCoord | null = null;
@@ -166,6 +173,47 @@ export class GameCoordinator {
       board: new Map(this.state.board),
       history: [...this.state.history],
     };
+  }
+
+  public createGameExplorationTimeline(): ExplorationTimelineNode[] | null {
+    if (!this.getCapabilities().canExploreGame) return null;
+    const basePdtl = this.initialPdtl === '' ? INITIAL_CESCACS_PDTL : this.initialPdtl;
+    const parsed = parsePdtl(basePdtl);
+    if (!parsed.ok) return null;
+
+    let runningState: GameState = {
+      ...parsed.state,
+      board: new Map(parsed.state.board),
+      history: [],
+    };
+    const timeline: ExplorationTimelineNode[] = [
+      {
+        state: runningState,
+        moveNotation: null,
+        from: null,
+        to: null,
+        isRecordedGameMove: true,
+      },
+    ];
+
+    for (const move of this.state.history) {
+      const next = applyMoveUnchecked(runningState, move);
+      const snapshot: GameState = {
+        ...next,
+        board: new Map(next.board),
+        history: [...next.history],
+      };
+      timeline.push({
+        state: snapshot,
+        moveNotation: formatCtlAnMove(move),
+        from: move.from,
+        to: move.to,
+        isRecordedGameMove: true,
+      });
+      runningState = snapshot;
+    }
+
+    return timeline;
   }
 
   public getInitialPdtl(): string {
@@ -260,6 +308,8 @@ export class GameCoordinator {
     const canEditPosition = !guestConnected && this.matchStatus !== 'active' && !this.isComputing;
     const canSaveToOpeningBook =
       this.matchStatus === 'paused' && !this.isComputing && this.state.history.length > 0;
+    const canExploreGame =
+      this.matchStatus !== 'active' && !this.isComputing && this.state.history.length > 0;
     const isBoardLocked =
       this.isComputing || this.matchStatus === 'finished' || engineTurn || waitingForPeer;
 
@@ -273,6 +323,7 @@ export class GameCoordinator {
       canLoadGame,
       canEditPosition,
       canSaveToOpeningBook,
+      canExploreGame,
     };
   }
 
@@ -561,6 +612,7 @@ export class GameCoordinator {
     if (!parsed.ok) return;
 
     this.cancelScheduledEngine();
+    this.gameId = generateCescacsAiGameId();
     this.state = parsed.state;
     this.initialPdtl = '';
     this.positionKeys = [computeZobristKey(this.state)];
@@ -1060,6 +1112,7 @@ export class GameCoordinator {
 
     this.cancelScheduledEngine();
     const canonical = serializePdtl(parsed.state);
+    this.gameId = generateCescacsAiGameId();
     this.state = parsed.state;
     this.initialPdtl = normalizeInitialPdtl(canonical);
     this.positionKeys = rebuildPositionHistoryKeys(
@@ -1153,6 +1206,7 @@ export class GameCoordinator {
 
     this.cancelScheduledEngine();
     const normalizedInitial = normalizeInitialPdtl(serializePdtl(baseParsed.state));
+    this.gameId = generateCescacsAiGameId();
     this.initialPdtl = normalizedInitial;
     this.state = runningState;
     this.positionKeys = rebuildPositionHistoryKeys(
@@ -1303,6 +1357,7 @@ export class GameCoordinator {
     const caps = this.getCapabilities();
     this.presenter.present({
       state: this.state,
+      gameId: this.gameId,
       initialPdtl: this.initialPdtl,
       selectedHex: this.selectedHex,
       legalTargets: this.legalMovesForSelection.filter((m) => !m.castling).map((m) => m.to),
@@ -1325,6 +1380,7 @@ export class GameCoordinator {
       canLoadGame: caps.canLoadGame,
       canEditPosition: caps.canEditPosition,
       canSaveToOpeningBook: caps.canSaveToOpeningBook,
+      canExploreGame: caps.canExploreGame,
       multiplayer: this.getMultiplayerState(),
     });
   }

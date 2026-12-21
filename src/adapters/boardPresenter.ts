@@ -11,7 +11,7 @@ import {
   PendingPromotionViewModel,
 } from '../application/ports';
 import {
-  formatGameTranscript,
+  formatAsciiGame,
   formatMoveForEmail,
   serializeGameArchive,
 } from '../core/gameArchive';
@@ -24,7 +24,7 @@ import {
   hexThreeColorIndex,
 } from '../core/hexCoords';
 import { formatCtlAnMove, serializePdtl } from '../core/notation';
-import { isKingInCheck } from '../core/ruleEngine';
+import { getKingCheckStatus } from '../core/ruleEngine';
 
 export class BoardPresenter implements IGamePresenter {
   private lastViewModel: BoardViewModel | null = null;
@@ -37,6 +37,7 @@ export class BoardPresenter implements IGamePresenter {
 
   public present(snapshot: {
     state: GameState;
+    gameId: string;
     initialPdtl: string;
     selectedHex: HexCoord | null;
     legalTargets: readonly HexCoord[];
@@ -59,10 +60,12 @@ export class BoardPresenter implements IGamePresenter {
     canLoadGame: boolean;
     canEditPosition: boolean;
     canSaveToOpeningBook: boolean;
+    canExploreGame: boolean;
     multiplayer: MultiplayerRoleState;
   }): void {
     const {
       state,
+      gameId,
       initialPdtl,
       selectedHex,
       legalTargets,
@@ -85,6 +88,7 @@ export class BoardPresenter implements IGamePresenter {
       canLoadGame,
       canEditPosition,
       canSaveToOpeningBook,
+      canExploreGame,
       multiplayer,
     } = snapshot;
 
@@ -110,30 +114,49 @@ export class BoardPresenter implements IGamePresenter {
 
     const moveLog = state.history.map(formatCtlAnMove);
     const lastMoveNotation = state.lastMove ? formatCtlAnMove(state.lastMove) : null;
+    const archiveStatus = matchStatus === 'finished' ? 'finished' : 'in-progress';
+    const archiveOutcome = matchStatus === 'finished' ? gameOutcome : null;
+    const asciiOptions = {
+      id: gameId,
+      status: archiveStatus,
+      outcome: archiveOutcome,
+      whitePlayer:
+        gameMode === 'machine-human' || gameMode === 'machine-machine' ? 'Cescacs-AI' : 'Human',
+      blackPlayer:
+        gameMode === 'human-machine' || gameMode === 'machine-machine' ? 'Cescacs-AI' : 'Human',
+      includePdtlEnd: true,
+    } as const;
+    const gameAsciiText = formatAsciiGame(state, initialPdtl, asciiOptions);
+
+    const checkStatus = getKingCheckStatus(state, state.turn);
 
     const vm: BoardViewModel = {
       turn: state.turn,
       turnLabel: state.turn === 'w' ? 'White to move' : 'Black to move',
       moveNumber: state.moveNumber,
-      isInCheck: isKingInCheck(state, state.turn),
+      isInCheck: checkStatus !== null,
+      checkSymbol: checkStatus?.symbol ?? null,
+      checkLabel: checkStatus?.label ?? null,
       statusMessage,
       errorMessage,
       cells,
       moveLog,
       lastMoveNotation,
+      gameId,
       initialPdtl,
       isCustomInitialPosition: initialPdtl !== '',
       pdtlString: serializePdtl(state),
-      transcriptText: formatGameTranscript(state, initialPdtl),
+      gameAsciiText,
+      transcriptText: gameAsciiText,
       gameArchiveJson: JSON.stringify(
         serializeGameArchive(state, initialPdtl, {
-          status: matchStatus === 'finished' ? 'finished' : 'in-progress',
-          outcome: matchStatus === 'finished' ? gameOutcome : null,
+          status: archiveStatus,
+          outcome: archiveOutcome,
         }),
         null,
         2
       ),
-      emailDraft: formatMoveForEmail(state, initialPdtl),
+      emailDraft: formatMoveForEmail(state, initialPdtl, asciiOptions),
       candidateMoves,
       availableCastlings,
       pendingPromotion,
@@ -151,6 +174,7 @@ export class BoardPresenter implements IGamePresenter {
       canLoadGame,
       canEditPosition,
       canSaveToOpeningBook,
+      canExploreGame,
       multiplayer,
     };
 

@@ -12,9 +12,9 @@
 
 { Introducció a C'escacs }
 1. E7‐E13, E21‐E15
-2. EE5-E11, G21‐G15
+2. EE5-E9, G21‐G15
 { @W: ~E defensa ~PE13 }
 { @B: obre columna G }
-3. G7-E13: *
+3. G7-G13: *
 
 { inacabada }

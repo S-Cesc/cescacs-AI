@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { RotateCcw, Undo2, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, RotateCcw, Sparkles, Undo2, X } from 'lucide-react';
 import { BoardController } from '../adapters/controllers';
 import { ExplorationAnalysis, SideBestMoveForecast } from '../application/explorationService';
-import { PendingPromotionViewModel } from '../application/ports';
+import { ExplorationTimelineNode, PendingPromotionViewModel } from '../application/ports';
 import { GameState, Move, PieceType } from '../core/gameState';
 import {
   HexCoord,
@@ -13,28 +13,25 @@ import {
   hexThreeColorIndex,
   hexToCtl,
 } from '../core/hexCoords';
-import { formatCtlAnMove } from '../core/notation';
+import { formatCtlAnMove, serializePdtl } from '../core/notation';
 import { analyzeThreatenedPieces, ThreatenedPieceInfo } from '../core/positionAnalysis';
 import {
   applyMoveUnchecked,
-  generateAllLegalMoves,
+  findForcedDelayedPromotions,
+  findKingHex,
   generateLegalMovesFrom,
-  isKingInCheck,
+  getKingCheckStatus,
+  parseCastlingFlags,
   validateAndApplyCastling,
   validateAndApplyMove,
 } from '../core/ruleEngine';
 
 interface ExplorationBoardModalProps {
+  mode?: 'board' | 'game';
   rootState: GameState;
+  recordedTimeline?: readonly ExplorationTimelineNode[];
   boardController: BoardController;
   onClose: () => void;
-}
-
-interface ExplorationNode {
-  readonly state: GameState;
-  readonly moveNotation: string | null;
-  readonly from: HexCoord | null;
-  readonly to: HexCoord | null;
 }
 
 type DepthLimitOption = 'unlimited' | '16' | '24' | '8';
@@ -65,12 +62,12 @@ function hexPolygonPoints(cx: number, cy: number, size: number): string {
 }
 
 function getForcedDelayedPromotion(state: GameState): PendingPromotionViewModel | null {
-  const all = generateAllLegalMoves(state);
-  if (all.length > 0 && all.every((m) => m.isDelayedPromotion)) {
+  const forced = findForcedDelayedPromotions(state);
+  if (forced.length > 0) {
     return {
-      from: all[0].from,
-      to: all[0].to,
-      options: all.map((m) => m.promotion!),
+      from: forced[0].from,
+      to: forced[0].to,
+      options: forced.map((m) => m.promotion!),
       isDelayed: true,
     };
   }
@@ -83,18 +80,38 @@ function parseDepthLimit(opt: DepthLimitOption): number | null {
 }
 
 export const ExplorationBoardModal: React.FC<ExplorationBoardModalProps> = ({
+  mode = 'board',
   rootState,
+  recordedTimeline,
   boardController,
   onClose,
 }) => {
-  const [historyStack, setHistoryStack] = useState<readonly ExplorationNode[]>(() => [
-    { state: rootState, moveNotation: null, from: null, to: null },
-  ]);
+  const isGameMode = mode === 'game' && (recordedTimeline?.length ?? 0) > 0;
+  const initialLine = useMemo<readonly ExplorationTimelineNode[]>(
+    () =>
+      isGameMode && recordedTimeline
+        ? recordedTimeline
+        : [
+            {
+              state: rootState,
+              moveNotation: null,
+              from: null,
+              to: null,
+              isRecordedGameMove: false,
+            },
+          ],
+    [isGameMode, recordedTimeline, rootState]
+  );
+
+  const [activeLine, setActiveLine] = useState<readonly ExplorationTimelineNode[]>(initialLine);
+  const [cursorPly, setCursorPly] = useState(0);
+  const [isBranched, setIsBranched] = useState(false);
+  const [branchPly, setBranchPly] = useState(0);
   const [depthLimitOption, setDepthLimitOption] = useState<DepthLimitOption>('unlimited');
   const [selectedHex, setSelectedHex] = useState<HexCoord | null>(null);
   const [legalMovesForSelection, setLegalMovesForSelection] = useState<readonly Move[]>([]);
   const [pendingPromotion, setPendingPromotion] = useState<PendingPromotionViewModel | null>(() =>
-    getForcedDelayedPromotion(rootState)
+    getForcedDelayedPromotion(initialLine[0].state)
   );
   const [showCoords, setShowCoords] = useState(false);
   const [showOpponentArrow, setShowOpponentArrow] = useState(true);
@@ -103,13 +120,18 @@ export const ExplorationBoardModal: React.FC<ExplorationBoardModalProps> = ({
   const [isAnalyzing, setIsAnalyzing] = useState(false);
 
   const analysisSeqRef = useRef(0);
+  const pendingEvalTimerRef = useRef<number | null>(null);
+  const analysisCacheRef = useRef<Map<string, ExplorationAnalysis>>(new Map());
   const allHexes = useMemo(() => generateCescacsBoard(), []);
 
-  const currentNode = historyStack[historyStack.length - 1];
+  const currentNode = activeLine[cursorPly] ?? activeLine[0];
   const currentState = currentNode.state;
-  const currentPly = historyStack.length - 1;
+  const currentPositionKey = useMemo(() => serializePdtl(currentState), [currentState]);
+  const currentPly = cursorPly;
   const maxDepthPly = parseDepthLimit(depthLimitOption);
-  const isAtDepthCap = maxDepthPly !== null && currentPly >= maxDepthPly;
+  const exploredDepth = isGameMode ? (isBranched ? Math.max(0, currentPly - branchPly) : 0) : currentPly;
+  const isAtDepthCap = maxDepthPly !== null && exploredDepth >= maxDepthPly;
+  const recordedTotalPlies = isGameMode && recordedTimeline ? recordedTimeline.length - 1 : 0;
 
   // Immediate synchronous threat computation so threats never lag behind user clicks
   const immediateThreats = useMemo(
@@ -118,69 +140,172 @@ export const ExplorationBoardModal: React.FC<ExplorationBoardModalProps> = ({
   );
 
   const activeThreats = analysis?.threats ?? immediateThreats;
-  const isInCheck = useMemo(
-    () => isKingInCheck(currentState, currentState.turn),
+  const checkStatus = useMemo(
+    () => getKingCheckStatus(currentState, currentState.turn),
     [currentState]
   );
+  const isCheckmate = checkStatus?.isCheckmate === true;
 
   const availableCastlings = useMemo(() => {
-    const all = generateAllLegalMoves(currentState);
-    return all.filter((m) => m.castling).map((m) => m.castling!);
+    const flags = parseCastlingFlags(currentState.castlingStatus)[currentState.turn];
+    if (!flags.k || (!flags.qr && !flags.kr)) return [];
+    const kingHex = findKingHex(currentState, currentState.turn);
+    if (!kingHex) return [];
+    return generateLegalMovesFrom(currentState, kingHex)
+      .filter((m) => m.castling)
+      .map((m) => m.castling!);
   }, [currentState]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClose();
+        return;
+      }
+      if (!isGameMode) return;
+      const targetTag = (e.target as HTMLElement | null)?.tagName;
+      if (targetTag === 'INPUT' || targetTag === 'TEXTAREA' || targetTag === 'SELECT') return;
+
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setCursorPly((prev) => {
+          if (prev <= 0) return prev;
+          const nextIdx = prev - 1;
+          if (isBranched && recordedTimeline && nextIdx <= branchPly) {
+            setActiveLine(recordedTimeline);
+            setIsBranched(false);
+            setPendingPromotion(getForcedDelayedPromotion(recordedTimeline[nextIdx].state));
+          } else if (isBranched) {
+            const sliced = activeLine.slice(0, prev);
+            setActiveLine(sliced);
+            setPendingPromotion(getForcedDelayedPromotion(sliced[nextIdx].state));
+          } else {
+            setPendingPromotion(getForcedDelayedPromotion(activeLine[nextIdx].state));
+          }
+          setSelectedHex(null);
+          setLegalMovesForSelection([]);
+          return nextIdx;
+        });
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setCursorPly((prev) => {
+          if (prev >= activeLine.length - 1) return prev;
+          const nextIdx = prev + 1;
+          setSelectedHex(null);
+          setLegalMovesForSelection([]);
+          setPendingPromotion(getForcedDelayedPromotion(activeLine[nextIdx].state));
+          return nextIdx;
+        });
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  }, [onClose, isGameMode, isBranched, branchPly, activeLine, recordedTimeline]);
+
+  // Sync on-demand forecast state when navigating to a new position:
+  // never auto-run Alpha-Beta search on step; restore instantaneously from cache if previously requested.
+  useEffect(() => {
+    analysisSeqRef.current += 1;
+    if (pendingEvalTimerRef.current !== null) {
+      window.clearTimeout(pendingEvalTimerRef.current);
+      pendingEvalTimerRef.current = null;
+    }
+    setIsAnalyzing(false);
+    setAnalysis(analysisCacheRef.current.get(currentPositionKey) ?? null);
+  }, [currentPositionKey]);
 
   useEffect(() => {
+    return () => {
+      analysisSeqRef.current += 1;
+      if (pendingEvalTimerRef.current !== null) {
+        window.clearTimeout(pendingEvalTimerRef.current);
+        pendingEvalTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleRequestSuggestions = () => {
+    if (isCheckmate || isAnalyzing) return;
+    const cached = analysisCacheRef.current.get(currentPositionKey);
+    if (cached) {
+      setAnalysis(cached);
+      return;
+    }
+
     const reqId = ++analysisSeqRef.current;
+    const targetKey = currentPositionKey;
+    const targetState = currentState;
     setIsAnalyzing(true);
-    boardController
-      .analyzePositionForBothSides(currentState, 5)
-      .then((res) => {
-        if (analysisSeqRef.current === reqId) {
-          setAnalysis(res);
-          setIsAnalyzing(false);
-        }
-      })
-      .catch((err) => {
-        if (analysisSeqRef.current === reqId) {
-          setIsAnalyzing(false);
-          setSandboxNotice(
-            err instanceof Error ? err.message : 'Unable to evaluate exploration position.'
-          );
-        }
-      });
-  }, [currentState, boardController]);
+
+    // Yield one tick so React paints the evaluating state before CPU search runs
+    pendingEvalTimerRef.current = window.setTimeout(() => {
+      pendingEvalTimerRef.current = null;
+      boardController
+        .analyzePositionForBothSides(targetState, 5)
+        .then((res) => {
+          analysisCacheRef.current.set(targetKey, res);
+          if (analysisSeqRef.current === reqId) {
+            setAnalysis(res);
+            setIsAnalyzing(false);
+          }
+        })
+        .catch((err) => {
+          if (analysisSeqRef.current === reqId) {
+            setIsAnalyzing(false);
+            setSandboxNotice(
+              err instanceof Error ? err.message : 'Unable to evaluate exploration position.'
+            );
+          }
+        });
+    }, 0);
+  };
 
   const pushNextState = (nextState: GameState, move: Move) => {
-    if (maxDepthPly !== null && currentPly >= maxDepthPly) {
+    const notation = formatCtlAnMove(move);
+
+    // In Explore Game on the recorded line, playing the exact recorded move simply advances along the game
+    if (isGameMode && !isBranched && cursorPly + 1 < activeLine.length) {
+      const nextRecorded = activeLine[cursorPly + 1];
+      if (nextRecorded.moveNotation === notation) {
+        setCursorPly(cursorPly + 1);
+        setSelectedHex(null);
+        setLegalMovesForSelection([]);
+        setPendingPromotion(getForcedDelayedPromotion(nextRecorded.state));
+        setSandboxNotice(`Game move ${cursorPly + 1}. ${notation}`);
+        return;
+      }
+    }
+
+    if (isAtDepthCap) {
       setSandboxNotice(
         `Depth limit (${maxDepthPly} ply) reached. Undo a move or switch depth to Unlimited.`
       );
       return;
     }
 
-    const notation = formatCtlAnMove(move);
-    setHistoryStack((prev) => [
-      ...prev,
+    const prefix = activeLine.slice(0, cursorPly + 1);
+    const nextLine: ExplorationTimelineNode[] = [
+      ...prefix,
       {
         state: nextState,
         moveNotation: notation,
         from: move.from,
         to: move.to,
+        isRecordedGameMove: false,
       },
-    ]);
+    ];
+    setActiveLine(nextLine);
+    setCursorPly(nextLine.length - 1);
+    if (isGameMode && !isBranched) {
+      setIsBranched(true);
+      setBranchPly(cursorPly);
+      setSandboxNotice(`Branched variation from ply ${cursorPly}: ${notation}`);
+    } else {
+      setSandboxNotice(`Explored ${notation}`);
+    }
     setSelectedHex(null);
     setLegalMovesForSelection([]);
     setPendingPromotion(getForcedDelayedPromotion(nextState));
-    setSandboxNotice(`Explored ${notation}`);
   };
 
   const handleHexClick = (coord: HexCoord) => {
@@ -286,11 +411,37 @@ export const ExplorationBoardModal: React.FC<ExplorationBoardModalProps> = ({
   };
 
   const handleUndo = () => {
-    // Strictly lock undo so player can NEVER go earlier than the root game position (index 0)
-    if (historyStack.length <= 1) return;
-    const sliced = historyStack.slice(0, -1);
+    if (cursorPly <= 0) return;
+    const targetIdx = cursorPly - 1;
+
+    if (isGameMode && !isBranched) {
+      const targetState = activeLine[targetIdx].state;
+      setCursorPly(targetIdx);
+      setSelectedHex(null);
+      setLegalMovesForSelection([]);
+      setPendingPromotion(getForcedDelayedPromotion(targetState));
+      setSandboxNotice(
+        targetIdx === 0 ? 'At start of game.' : `Stepped back to ply ${targetIdx}.`
+      );
+      return;
+    }
+
+    if (isGameMode && isBranched && recordedTimeline && targetIdx <= branchPly) {
+      const targetState = recordedTimeline[targetIdx].state;
+      setActiveLine(recordedTimeline);
+      setIsBranched(false);
+      setCursorPly(targetIdx);
+      setSelectedHex(null);
+      setLegalMovesForSelection([]);
+      setPendingPromotion(getForcedDelayedPromotion(targetState));
+      setSandboxNotice('Returned to recorded game line.');
+      return;
+    }
+
+    const sliced = activeLine.slice(0, cursorPly);
     const targetState = sliced[sliced.length - 1].state;
-    setHistoryStack(sliced);
+    setActiveLine(sliced);
+    setCursorPly(sliced.length - 1);
     setSelectedHex(null);
     setLegalMovesForSelection([]);
     setPendingPromotion(getForcedDelayedPromotion(targetState));
@@ -299,12 +450,51 @@ export const ExplorationBoardModal: React.FC<ExplorationBoardModalProps> = ({
     );
   };
 
+  const handleNext = () => {
+    if (cursorPly >= activeLine.length - 1) return;
+    const nextIdx = cursorPly + 1;
+    const targetNode = activeLine[nextIdx];
+    setCursorPly(nextIdx);
+    setSelectedHex(null);
+    setLegalMovesForSelection([]);
+    setPendingPromotion(getForcedDelayedPromotion(targetNode.state));
+    setSandboxNotice(
+      targetNode.moveNotation ? `Game move ${nextIdx}. ${targetNode.moveNotation}` : null
+    );
+  };
+
   const handleJumpToPly = (plyIndex: number) => {
-    const safeIndex = Math.max(0, Math.min(plyIndex, historyStack.length - 1));
+    const safeIndex = Math.max(0, Math.min(plyIndex, activeLine.length - 1));
     if (safeIndex === currentPly) return;
-    const sliced = historyStack.slice(0, safeIndex + 1);
+
+    if (isGameMode && !isBranched) {
+      const targetState = activeLine[safeIndex].state;
+      setCursorPly(safeIndex);
+      setSelectedHex(null);
+      setLegalMovesForSelection([]);
+      setPendingPromotion(getForcedDelayedPromotion(targetState));
+      setSandboxNotice(safeIndex === 0 ? 'At start of game.' : `Jumped to ply ${safeIndex}.`);
+      return;
+    }
+
+    if (isGameMode && isBranched && recordedTimeline && safeIndex <= branchPly) {
+      const targetState = recordedTimeline[safeIndex].state;
+      setActiveLine(recordedTimeline);
+      setIsBranched(false);
+      setCursorPly(safeIndex);
+      setSelectedHex(null);
+      setLegalMovesForSelection([]);
+      setPendingPromotion(getForcedDelayedPromotion(targetState));
+      setSandboxNotice(
+        safeIndex === 0 ? 'Returned to start of game.' : `Returned to game line at ply ${safeIndex}.`
+      );
+      return;
+    }
+
+    const sliced = activeLine.slice(0, safeIndex + 1);
     const targetState = sliced[sliced.length - 1].state;
-    setHistoryStack(sliced);
+    setActiveLine(sliced);
+    setCursorPly(safeIndex);
     setSelectedHex(null);
     setLegalMovesForSelection([]);
     setPendingPromotion(getForcedDelayedPromotion(targetState));
@@ -314,13 +504,39 @@ export const ExplorationBoardModal: React.FC<ExplorationBoardModalProps> = ({
   };
 
   const handleResetToRoot = () => {
-    if (historyStack.length <= 1) return;
+    if (isGameMode && recordedTimeline) {
+      if (currentPly === 0 && !isBranched) return;
+      setActiveLine(recordedTimeline);
+      setIsBranched(false);
+      setCursorPly(0);
+      setSelectedHex(null);
+      setLegalMovesForSelection([]);
+      setPendingPromotion(getForcedDelayedPromotion(recordedTimeline[0].state));
+      setSandboxNotice('Returned to start of game.');
+      return;
+    }
+    if (activeLine.length <= 1) return;
     handleJumpToPly(0);
   };
 
+  const handleReturnToGameLine = () => {
+    if (!isGameMode || !recordedTimeline || !isBranched) return;
+    const safeBranch = Math.max(0, Math.min(branchPly, recordedTimeline.length - 1));
+    setActiveLine(recordedTimeline);
+    setIsBranched(false);
+    setCursorPly(safeBranch);
+    setSelectedHex(null);
+    setLegalMovesForSelection([]);
+    setPendingPromotion(getForcedDelayedPromotion(recordedTimeline[safeBranch].state));
+    setSandboxNotice(`Returned to recorded game line at ply ${safeBranch}.`);
+  };
+
   const hexSize = 18;
-  const activeTopMove = analysis?.activeSideForecast.topMoves[0]?.move;
-  const otherTopMove = showOpponentArrow ? analysis?.otherSideForecast.topMoves[0]?.move : undefined;
+  const activeTopMove = isCheckmate ? undefined : analysis?.activeSideForecast.topMoves[0]?.move;
+  const otherTopMove =
+    !isCheckmate && showOpponentArrow
+      ? analysis?.otherSideForecast.topMoves[0]?.move
+      : undefined;
 
   const activeFromPx = activeTopMove ? ctlToPixel(activeTopMove.from, hexSize) : null;
   const activeToPx = activeTopMove ? ctlToPixel(activeTopMove.to, hexSize) : null;
@@ -469,20 +685,42 @@ export const ExplorationBoardModal: React.FC<ExplorationBoardModalProps> = ({
         <div className="px-6 py-4 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-4 shrink-0">
           <div>
             <h2 className="text-base font-bold text-slate-900 font-display">
-              Variation &amp; Threat Exploration Board
+              {isGameMode
+                ? 'Explore Game — Full-Game Variation & Threat Board'
+                : 'Variation & Threat Exploration Board'}
             </h2>
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
               <span>{currentState.turn === 'w' ? 'White to move' : 'Black to move'}</span>
               <span aria-hidden="true">·</span>
-              <span>
-                Sandbox depth: {currentPly} ply ({Math.floor(currentPly / 2)} full moves)
-              </span>
+              {isGameMode ? (
+                <span>
+                  Ply {currentPly}/{isBranched ? activeLine.length - 1 : recordedTotalPlies}
+                  {isBranched ? ` (variation from ply ${branchPly})` : ' (recorded game)'}
+                </span>
+              ) : (
+                <span>
+                  Sandbox depth: {currentPly} ply ({Math.floor(currentPly / 2)} full moves)
+                </span>
+              )}
               <span aria-hidden="true">·</span>
-              <span>{currentPly === 0 ? 'At locked root position' : 'Isolated from live game'}</span>
-              {isInCheck && (
+              <span>
+                {isGameMode
+                  ? currentPly === 0
+                    ? 'At start of game'
+                    : 'Isolated from paused game'
+                  : currentPly === 0
+                    ? 'At locked root position'
+                    : 'Isolated from live game'}
+              </span>
+              {checkStatus && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="text-red-700 font-semibold">Check</span>
+                  <span
+                    className="text-red-700 font-semibold"
+                    title={checkStatus.label}
+                  >
+                    {checkStatus.symbol}
+                  </span>
                 </>
               )}
             </div>
@@ -503,25 +741,92 @@ export const ExplorationBoardModal: React.FC<ExplorationBoardModalProps> = ({
               </select>
             </label>
 
-            <button
-              type="button"
-              onClick={handleUndo}
-              disabled={currentPly === 0}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 disabled:opacity-45 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap shrink-0"
-              title="Step back one sandbox move (locked at root game position)"
-            >
-              <Undo2 className="w-3.5 h-3.5" />
-              <span>Undo Move</span>
-            </button>
+            {isGameMode ? (
+              <>
+                <button
+                  type="button"
+                  onClick={handleUndo}
+                  disabled={currentPly === 0}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 disabled:opacity-45 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  title="Previous move (Left Arrow)"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>{isBranched ? 'Undo' : 'Prev'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleNext}
+                  disabled={currentPly >= activeLine.length - 1}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 disabled:opacity-45 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  title="Next recorded move (Right Arrow)"
+                >
+                  <span>Next</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+
+                {isBranched && (
+                  <button
+                    type="button"
+                    onClick={handleReturnToGameLine}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <span>Game Line</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleResetToRoot}
+                  disabled={currentPly === 0 && !isBranched}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 disabled:opacity-45 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Start</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={handleUndo}
+                  disabled={currentPly === 0}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 disabled:opacity-45 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  title="Step back one sandbox move (locked at root game position)"
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                  <span>Undo Move</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleResetToRoot}
+                  disabled={currentPly === 0}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 disabled:opacity-45 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reset to Root</span>
+                </button>
+              </>
+            )}
 
             <button
               type="button"
-              onClick={handleResetToRoot}
-              disabled={currentPly === 0}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 disabled:opacity-45 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap shrink-0"
+              onClick={handleRequestSuggestions}
+              disabled={isCheckmate || isAnalyzing || analysis !== null}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-900 bg-teal-50 border border-teal-200 hover:bg-teal-100 disabled:opacity-45 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap shrink-0"
+              title={
+                isCheckmate
+                  ? 'Checkmate (#) — no further moves possible'
+                  : analysis !== null
+                    ? 'Suggested moves already calculated for this position'
+                    : 'Calculate suggested next moves for both players in the current position'
+              }
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Reset to Root</span>
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>
+                {isAnalyzing ? 'Evaluating...' : analysis ? 'Suggested' : 'Suggest Moves'}
+              </span>
             </button>
 
             <button
@@ -839,32 +1144,49 @@ export const ExplorationBoardModal: React.FC<ExplorationBoardModalProps> = ({
 
           {/* Right: Variation Line + Threatened Pieces + Both Players Forecast */}
           <div className="lg:col-span-5 space-y-5">
-            {/* 1. Tested Variation Breadcrumb (Never below Root 0) */}
+            {/* 1. Tested Variation / Game Timeline Breadcrumb */}
             <div className="border border-slate-200 rounded-xl p-4 space-y-2.5 bg-white">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-xs font-semibold text-slate-900">
-                  Tested Line (Locked at Root)
+                  {isGameMode
+                    ? isBranched
+                      ? `Game Timeline + Variation (from ply ${branchPly})`
+                      : 'Recorded Game Timeline (from Start)'
+                    : 'Tested Line (Locked at Root)'}
                 </h3>
                 <span className="text-xs font-mono text-slate-500 tabular-nums">
-                  {currentPly === 0 ? '0 moves explored' : `${currentPly} ply`}
+                  {isGameMode
+                    ? `${currentPly}/${activeLine.length - 1} ply`
+                    : currentPly === 0
+                      ? '0 moves explored'
+                      : `${currentPly} ply`}
                 </span>
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5 max-h-28 overflow-y-auto">
-                {historyStack.map((node, idx) => {
+              <div className="flex flex-wrap items-center gap-1.5 max-h-32 overflow-y-auto">
+                {activeLine.map((node, idx) => {
                   const isCurrent = idx === currentPly;
+                  const isVariationNode = isGameMode && !node.isRecordedGameMove;
                   return (
                     <button
-                      key={`ply-${idx}-${node.moveNotation ?? 'root'}`}
+                      key={`ply-${idx}-${node.moveNotation ?? 'root'}-${node.isRecordedGameMove ? 'g' : 'v'}`}
                       type="button"
                       onClick={() => handleJumpToPly(idx)}
                       className={`px-2 py-1 text-xs font-mono rounded-md transition-colors whitespace-nowrap shrink-0 ${
                         isCurrent
-                          ? 'bg-slate-900 text-white'
-                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                          ? isVariationNode
+                            ? 'bg-teal-700 text-white'
+                            : 'bg-slate-900 text-white'
+                          : isVariationNode
+                            ? 'bg-teal-50 text-teal-800 border border-teal-200 hover:bg-teal-100'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                       }`}
                     >
-                      {idx === 0 ? '0. Root' : `${idx}. ${node.moveNotation}`}
+                      {idx === 0
+                        ? isGameMode
+                          ? '0. Start'
+                          : '0. Root'
+                        : `${idx}. ${node.moveNotation}`}
                     </button>
                   );
                 })}
@@ -898,19 +1220,46 @@ export const ExplorationBoardModal: React.FC<ExplorationBoardModalProps> = ({
                 </span>
               </div>
 
-              {renderForecastBlock(
-                analysis?.activeSideForecast,
-                'Best Pieces to Move Now',
-                true
-              )}
+              {isCheckmate ? (
+                <p className="text-xs text-slate-600">
+                  <span className="font-mono font-semibold text-red-700">#</span>{' '}
+                  Checkmate — {currentState.turn === 'w' ? 'Black' : 'White'} wins. No further moves possible.
+                </p>
+              ) : isAnalyzing ? (
+                <p className="text-xs text-slate-500">
+                  Evaluating candidate moves for both players...
+                </p>
+              ) : !analysis ? (
+                <div className="space-y-2.5">
+                  <p className="text-xs text-slate-500">
+                    Suggested moves are calculated on demand so stepping forward and back stays instant.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleRequestSuggestions}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-900 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Suggest Moves</span>
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {renderForecastBlock(
+                    analysis.activeSideForecast,
+                    'Best Pieces to Move Now',
+                    true
+                  )}
 
-              <div className="border-t border-slate-100 pt-3">
-                {renderForecastBlock(
-                  analysis?.otherSideForecast,
-                  'Opponent Best Pieces / Threats',
-                  false
-                )}
-              </div>
+                  <div className="border-t border-slate-100 pt-3">
+                    {renderForecastBlock(
+                      analysis.otherSideForecast,
+                      'Opponent Best Pieces / Threats',
+                      false
+                    )}
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </div>

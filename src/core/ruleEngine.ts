@@ -299,6 +299,91 @@ export function isKingInCheck(state: GameState, color: PieceColor): boolean {
   return isHexAttackedBy(state, kingHex, opponentOf(color));
 }
 
+export type CheckStatusSymbol = '#' | '++' | '+^' | '+∞';
+
+export interface CheckStatusInfo {
+  readonly symbol: CheckStatusSymbol;
+  readonly label: string;
+  readonly isCheckmate: boolean;
+  readonly attackerCount: number;
+}
+
+/**
+ * Classifies the check state of `color`'s King using standard C'escacs notation:
+ * - `#`  : Checkmate (king in check and side to move has no legal moves)
+ * - `++` : Double check (2+ distinct attacking pieces)
+ * - `+^` : Adjoining check (orthogonally or diagonally adjacent) or Knight's leap check
+ * - `+∞` : Distant check (non-adjacent sliding/elephant check that may be covered)
+ */
+export function getKingCheckStatus(
+  state: GameState,
+  color: PieceColor = state.turn
+): CheckStatusInfo | null {
+  const kingHex = findKingHex(state, color);
+  if (!kingHex) return null;
+
+  const attackerColor = opponentOf(color);
+  const attackerHexes: HexCoord[] = [];
+  for (const [key, piece] of state.board.entries()) {
+    if (piece.color !== attackerColor) continue;
+    const from = parseCtl(key);
+    if (from && doesPieceAttackHex(state, from, piece, kingHex)) {
+      attackerHexes.push(from);
+    }
+  }
+
+  if (attackerHexes.length === 0) return null;
+
+  if (color === state.turn && !hasAnyLegalMove(state)) {
+    return {
+      symbol: '#',
+      label: 'Checkmate (#)',
+      isCheckmate: true,
+      attackerCount: attackerHexes.length,
+    };
+  }
+
+  if (attackerHexes.length >= 2) {
+    return {
+      symbol: '++',
+      label: 'Double check (++)',
+      isCheckmate: false,
+      attackerCount: attackerHexes.length,
+    };
+  }
+
+  const attacker = attackerHexes[0];
+  const dq = kingHex.q - attacker.q;
+  const dl = kingHex.line - attacker.line;
+  const isAdjacentOrKnight =
+    ORTHOGONAL_DELTAS.some((d) => d.q === dq && d.line === dl) ||
+    DIAGONAL_DELTAS.some((d) => d.q === dq && d.line === dl) ||
+    KNIGHT_DELTAS.some((d) => d.q === dq && d.line === dl);
+
+  if (isAdjacentOrKnight) {
+    return {
+      symbol: '+^',
+      label: 'Adjoining / Knight check (+^)',
+      isCheckmate: false,
+      attackerCount: 1,
+    };
+  }
+
+  return {
+    symbol: '+∞',
+    label: 'Distant check (+∞)',
+    isCheckmate: false,
+    attackerCount: 1,
+  };
+}
+
+export function getKingCheckSymbol(
+  state: GameState,
+  color: PieceColor = state.turn
+): CheckStatusSymbol | null {
+  return getKingCheckStatus(state, color)?.symbol ?? null;
+}
+
 function addPawnDestinationWithPromotion(
   state: GameState,
   baseMove: Omit<Move, 'promotion' | 'awaitingPromotion'>,

@@ -35,14 +35,16 @@ La teva UI **no llegeix mai directament l'estat intern del joc** (`GameState`). 
 - **`turn`** (`'w' | 'b'`) i **`turnLabel`** (`"White to move"` / `"Black to move"`).
 - **`moveNumber`**: Número de jugada actual.
 - **`isInCheck`**: `true` si el rei actiu està en escac.
+- **`checkSymbol`** / **`checkLabel`**: Notació estàndard de C'escacs per a l'estat d'escac del rei actiu (`'#'` mat, `'++'` escac doble, `'+^'` escac adjacent o de salt de cavall, `'+∞'` escac a distància) o `null` si no hi ha escac, amb la seva etiqueta descriptiva per a *tooltips*.
 - **`statusMessage`** / **`errorMessage`**: Text informatiu o d'error de validació/sintaxi per mostrar a l'usuari.
 - **`moveLog`**: Llista de jugades fetes en format `CTL-AN`.
 - **`lastMoveNotation`**: Última jugada feta en `CTL-AN` (o `null` si encara no n'hi ha cap).
+- **`gameId`**: Identificador únic de la partida amb prefix `Cescacs-AI-` (usat a l'etiqueta `[Id "..."]` en exportar ASCII CTL-PGN).
 - **`initialPdtl`**: Cadena `PDTL` inicial de la partida. És **`""` (buida)** si la partida va començar des de la posició oficial per defecte, o el `PDTL` inicial si es va partir d'una posició personalitzada.
 - **`isCustomInitialPosition`**: `true` si `initialPdtl !== ""`.
 - **`pdtlString`**: Estat complet actual en format `PDTL` (per mostrar-lo, copiar-lo o desar-lo).
-- **`transcriptText`**: Transcripció completa en text pla amb capçalera `[InitialPDTL "..."]` i jugades numerades.
-- **`gameArchiveJson`**: JSON llest per desar la partida (`{ format: "cescacs-game-v1", status, result, outcome, initialPdtl, moves, currentPdtl, savedAtIso }`), distingint explícitament partides `"in-progress"` (`result: "*"`, `outcome: null`) de `"finished"` (`3-0`/`0-3`/`2-1`/`1-2`/`1-1` + `outcome`).
+- **`gameAsciiText`** / **`transcriptText`**: Partida completa en format ASCII oficial `CTL-PGN` amb `[Variant "C'escacs"]`, `[Id "Cescacs-AI-..."]`, `[Annotator "Cescacs-AI"]`, `[PDTL "..."]` (si escau), seqüència de moviments, `[Result "..."]`, `[Termination "..."]` (si finalitzada) i `[PDTL-end "..."]`.
+- **`gameArchiveJson`**: JSON específic del programa (`{ format: "cescacs-game-v1", status, result, outcome, initialPdtl, moves, currentPdtl, savedAtIso }`), distingint explícitament partides `"in-progress"` (`result: "*"`, `outcome: null`) de `"finished"` (`3-0`/`0-3`/`2-1`/`1-2`/`1-1` + `outcome`).
 - **`emailDraft`**: Objecte `{ subject, body, mailtoHref }` llest per copiar o obrir al client de correu electrònic amb l'última jugada, el PDTL actual i la transcripció.
 
 ### Modes, cicle de vida, xarxa Host/Guest i banderes de capacitat
@@ -52,7 +54,7 @@ La teva UI **no llegeix mai directament l'estat intern del joc** (`GameState`). 
 - **`pendingDrawOfferBy`**: Color (`'w' | 'b'`) que té una proposta de taules pendent de resposta en xarxa, o `null`.
 - **`isComputing`**: `true` mentre el motor calcula la jugada següent (al prototip mostra l'avís a la cantonada superior esquerra del tauler sense vel fosc).
 - **`multiplayer`**: `{ isRemoteConnected, role: 'none' | 'host' | 'guest', hostColor: 'w' | 'b', localColor: 'w' | 'b' | null }`.
-- **Banderes autoritàries de UI**: `hasHuman`, `isGuestConnected`, `canSwitchMode`, `canSaveGame`, `canLoadGame`, `canEditPosition`, `canSaveToOpeningBook`, `canExploreBoard`, `canUsePlayTab`, `canUseMultiplayer`, `canUseEmailMoveInput`, `isBoardLocked`, `boardLockReason`.
+- **Banderes autoritàries de UI**: `hasHuman`, `canSwitchMode`, `canSaveGame`, `canLoadGame`, `canEditPosition`, `canSaveToOpeningBook`, `canExploreGame`, `isBoardLocked`, `isEngineTurn`, `isWaitingForRemotePeer`.
 
 ### Controls especials de C'escacs
 - **`availableCastlings`**: Llista d'enrocs simples (`KRK-*`, `KRD-*`) i dobles (`KRR-*`) legals en la posició actual.
@@ -72,7 +74,8 @@ La teva UI no executa mai regles ni modifica el tauler pel seu compte. Quan l'us
 - `boardController.handleSetGameMode(mode)`: Canvia entre `human-human`, `human-machine`, `machine-human` i `machine-machine` (només en `paused` o `finished`, mai en mode Guest connectat).
 - `boardController.handlePauseGame()` / `handleResumeGame()` / `handleOfferOrAgreeDraw()` / `handleAcceptDrawOffer()` / `handleDeclineDrawOffer()` / `handleResignGame()` / `handleNewGame()`: Controlen el cicle de vida (`Pause`/`Resume`, `Start`/`Stop` en `machine-machine`, `Agree Draw` / `Offer Draw` + `Accept`/`Decline`, `Resign` i `New Game`).
 - `boardController.handleSetPreferredHostColor(color)` / `handlePrepareNetworkRole(role, offerHostColor?)`: Configura el color del Host o prepara la instància en rol `host` / `guest`.
-- `boardController.createExplorationSnapshot()`: Retorna una còpia aïllada del `GameState` actual per obrir un hexcaquer d'exploració de variants (sense alterar la partida activa ni emetre res per xarxa).
+- `boardController.createExplorationSnapshot()`: Retorna una còpia aïllada del `GameState` actual per obrir **Explore Board** (sense alterar la partida activa ni emetre res per xarxa).
+- `boardController.createGameExplorationTimeline()`: Retorna la línia temporal completa des de la posició inicial fins a la jugada actual per obrir **Explore Game** (disponible quan `canExploreGame` és `true`, és a dir, partida iniciada/carregada en `paused` o `finished`).
 - `boardController.analyzePositionForBothSides(state, topN)`: Calcula simultàniament les peces amenaçades (`analyzeThreatenedPieces`) i la previsió de millors peces/jugades tant per al jugador actiu com per a l'oponent (`docs/exploration-sandbox.md`).
 
 ### `TextCommandController` (entrada de text, email, posicions i partides)

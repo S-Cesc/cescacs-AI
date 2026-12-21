@@ -57,6 +57,7 @@ Totes les restriccions s'apliquen tant visualment (`HexBoardUI.tsx`, `OpeningBoo
 | :--- | :---: | :---: | :---: | :---: | :--- |
 | Selector de 4 modes | Visible | Visible | Visible | Visible | Actiu només en `paused` o `finished` (bloquejat si és **Guest** connectat) |
 | Botó **Explore Board** | Visible | Visible | Visible | Amagat | Desactivat durant càlcul o edició de posició |
+| Botó **Explore Game** | Visible | Visible | Visible | Visible | Actiu en `paused` o `finished` un cop la partida té almenys 1 jugada (iniciada o carregada) |
 | Botó **Evaluate Moves** (capçalera) | Eliminat | Eliminat | Eliminat | Eliminat | Substituït per torns automàtics del motor |
 | Pestanya **Play** (entrada de jugades) | Visible | Visible | Visible | Amagada | Bloquejada al color assignat en xarxa i durant el càlcul o en `finished` |
 | **Communicate Move by Email** | Visible | Visible | Visible | Amagat | Sempre accessible a `Human–Human` com a entrada alternativa del segon jugador |

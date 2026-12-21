@@ -70,8 +70,12 @@ export type ParsedCtlAnInput =
     };
 
 export function parseCtlAnMove(raw: string): ParsedCtlAnInput {
-  const withoutMoveNumber = raw.trim().replace(/^\d+\s*\.{1,3}\s*/, '');
-  const cleaned = withoutMoveNumber.replace(/[+#∞^!?◇:()]/g, '').trim();
+  const withoutMoveNumber = raw
+    .trim()
+    .replace(/^\d+\s*(?:\.{1,3}|\?|…)\s*/, '')
+    .replace(/^(?:\.{3}|…)\s*,?\s*/, '')
+    .replace(/\(=\)/g, '');
+  const cleaned = withoutMoveNumber.replace(/[+#∞^!?◇:,()]/g, '').trim();
 
   // 1. Castling: KRK-II, KRD-DE, KRR-FGG, etc.
   const castlingMatch = cleaned.match(/^(KR[KDR])[-‐–—]([A-Z]{2,4})$/i);

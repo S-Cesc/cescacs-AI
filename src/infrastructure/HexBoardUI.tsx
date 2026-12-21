@@ -15,7 +15,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { BoardController, TextCommandController } from '../adapters/controllers';
-import { BoardViewModel, GameMode } from '../application/ports';
+import { BoardViewModel, ExplorationTimelineNode, GameMode } from '../application/ports';
 import {
   GameState,
   HexPiece,
@@ -125,7 +125,11 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
   const [draftCastling, setDraftCastling] = useState('--');
   const [draftMoveNumber, setDraftMoveNumber] = useState(1);
   const [editorError, setEditorError] = useState<string | null>(null);
-  const [explorationRootState, setExplorationRootState] = useState<GameState | null>(null);
+  const [explorationSession, setExplorationSession] = useState<
+    | { mode: 'board'; rootState: GameState }
+    | { mode: 'game'; rootState: GameState; recordedTimeline: readonly ExplorationTimelineNode[] }
+    | null
+  >(null);
 
   const pdtlFileInputRef = useRef<HTMLInputElement | null>(null);
   const gameFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -586,10 +590,15 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
                 <span className="text-slate-900 font-sans font-medium">{networkIdentityLabel}</span>
               </>
             )}
-            {viewModel.isInCheck && viewModel.matchStatus !== 'finished' && (
+            {viewModel.checkSymbol && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="text-red-700 font-semibold">Check</span>
+                <span
+                  className="text-red-700 font-semibold"
+                  title={viewModel.checkLabel ?? undefined}
+                >
+                  {viewModel.checkSymbol}
+                </span>
               </>
             )}
           </div>
@@ -657,7 +666,10 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
                   type="button"
                   disabled={isEditingPosition || viewModel.isComputing}
                   onClick={() =>
-                    setExplorationRootState(boardController.createExplorationSnapshot())
+                    setExplorationSession({
+                      mode: 'board',
+                      rootState: boardController.createExplorationSnapshot(),
+                    })
                   }
                   className="px-3 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 disabled:opacity-45 rounded-lg transition-colors whitespace-nowrap shrink-0"
                   title="Open an isolated exploration hex board from the current position"
@@ -665,6 +677,28 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
                   Explore Board
                 </button>
               )}
+              <button
+                type="button"
+                disabled={!viewModel.canExploreGame || isEditingPosition}
+                onClick={() => {
+                  const timeline = boardController.createGameExplorationTimeline();
+                  if (timeline && timeline.length > 0) {
+                    setExplorationSession({
+                      mode: 'game',
+                      rootState: timeline[0].state,
+                      recordedTimeline: timeline,
+                    });
+                  }
+                }}
+                className="px-3 py-1.5 text-xs font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 disabled:opacity-45 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                title={
+                  viewModel.canExploreGame
+                    ? 'Explore the full game from the initial position and branch variations'
+                    : 'Available once a game has started or been loaded and is paused or finished'
+                }
+              >
+                Explore Game
+              </button>
             </div>
           </div>
 
@@ -1228,6 +1262,9 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
                   </h3>
                   <div className="text-xs text-slate-600 space-y-1 font-mono bg-slate-50 border border-slate-200 rounded-lg p-3">
                     <div>
+                      Game ID: <span className="text-slate-900">{viewModel.gameId}</span>
+                    </div>
+                    <div>
                       Initial PDTL:{' '}
                       <span className="text-slate-900">
                         {viewModel.initialPdtl === ''
@@ -1245,27 +1282,55 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
                       </span>
                     </div>
                   </div>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
                       disabled={!viewModel.canSaveGame}
                       onClick={() =>
                         downloadTextFile(
-                          `cescacs-game-${viewModel.moveLog.length}ply.json`,
+                          `${viewModel.gameId}.txt`,
+                          viewModel.gameAsciiText,
+                          'text/plain;charset=utf-8'
+                        )
+                      }
+                      className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-45 rounded-lg whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Save ASCII (.txt)</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!viewModel.canSaveGame}
+                      onClick={() => handleCopy(viewModel.gameAsciiText, 'game-ascii')}
+                      className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 disabled:opacity-45 rounded-lg whitespace-nowrap"
+                    >
+                      {copiedKey === 'game-ascii' ? (
+                        <Check className="w-3.5 h-3.5" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>{copiedKey === 'game-ascii' ? 'Copied' : 'Copy ASCII'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!viewModel.canSaveGame}
+                      onClick={() =>
+                        downloadTextFile(
+                          `${viewModel.gameId}.json`,
                           viewModel.gameArchiveJson,
                           'application/json;charset=utf-8'
                         )
                       }
-                      className="inline-flex items-center justify-center gap-1 px-2.5 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-45 rounded-lg whitespace-nowrap"
+                      className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 disabled:opacity-45 rounded-lg whitespace-nowrap"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      <span>Save Game</span>
+                      <span>Save JSON (.json)</span>
                     </button>
                     <button
                       type="button"
                       disabled={!viewModel.canSaveGame}
                       onClick={() => handleCopy(viewModel.gameArchiveJson, 'game-json')}
-                      className="inline-flex items-center justify-center gap-1 px-2.5 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 disabled:opacity-45 rounded-lg whitespace-nowrap"
+                      className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 disabled:opacity-45 rounded-lg whitespace-nowrap"
                     >
                       {copiedKey === 'game-json' ? (
                         <Check className="w-3.5 h-3.5" />
@@ -1273,19 +1338,6 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
                         <Copy className="w-3.5 h-3.5" />
                       )}
                       <span>{copiedKey === 'game-json' ? 'Copied' : 'Copy JSON'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!viewModel.canSaveGame}
-                      onClick={() => handleCopy(viewModel.transcriptText, 'transcript')}
-                      className="inline-flex items-center justify-center gap-1 px-2.5 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 disabled:opacity-45 rounded-lg whitespace-nowrap"
-                    >
-                      {copiedKey === 'transcript' ? (
-                        <Check className="w-3.5 h-3.5" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                      <span>{copiedKey === 'transcript' ? 'Copied' : 'Transcript'}</span>
                     </button>
                   </div>
                   {!viewModel.canSaveGame && (
@@ -1302,7 +1354,7 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
                         htmlFor="game-import-input"
                         className="text-xs font-semibold text-slate-900"
                       >
-                        Load Saved Game (JSON or Transcript)
+                        Load Saved Game (ASCII CTL-PGN or JSON)
                       </label>
                       <button
                         type="button"
@@ -1316,15 +1368,20 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
                       <input
                         ref={gameFileInputRef}
                         type="file"
-                        accept=".json,.cescacs,.txt"
+                        accept=".txt,.ctl-pgn,.pgn,.json,.cescacs"
                         onChange={handleGameFileUpload}
                         className="hidden"
                       />
                     </div>
                     <p className="text-xs text-slate-500">
-                      Accepts saved JSON (<span className="font-mono">initialPdtl: &quot;&quot;</span>{' '}
-                      when default) or <span className="font-mono">[InitialPDTL &quot;...&quot;]</span>{' '}
-                      + CTL-AN moves. Automatically syncs to connected Guest peer.
+                      Accepts official ASCII CTL-PGN (<span className="font-mono">[Variant]</span>,{' '}
+                      <span className="font-mono">[PDTL]</span>,{' '}
+                      <span className="font-mono">[Result]</span>,{' '}
+                      <span className="font-mono">[Termination]</span>,{' '}
+                      <span className="font-mono">[PDTL-end]</span>, nested{' '}
+                      <span className="font-mono">{'{...}'}</span> comments,{' '}
+                      <span className="font-mono">(...)</span> variations, and{' '}
+                      <span className="font-mono">??/?/?!/!?/!/!!</span>) or saved JSON.
                     </p>
                     <textarea
                       id="game-import-input"
@@ -1332,7 +1389,7 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
                       disabled={!viewModel.canLoadGame}
                       value={gameImportText}
                       onChange={(e) => setGameImportText(e.target.value)}
-                      placeholder={'{"initialPdtl":"","moves":["E7‐E13","K22‐K20"]}\nOR\n[InitialPDTL ""]\n1. E7-E13 K22-K20'}
+                      placeholder={'[Variant "C\'escacs"]\n[Result "*"]\n1. E7-E13, E21-E15\n[Result "*"]'}
                       className="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900 disabled:opacity-50"
                     />
                     <button
@@ -1364,11 +1421,15 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
           {viewModel.gameMode === 'human-human' && networkPanelSlot}
         </div>
 
-        {explorationRootState && (
+        {explorationSession && (
           <ExplorationBoardModal
-            rootState={explorationRootState}
+            mode={explorationSession.mode}
+            rootState={explorationSession.rootState}
+            recordedTimeline={
+              explorationSession.mode === 'game' ? explorationSession.recordedTimeline : undefined
+            }
             boardController={boardController}
-            onClose={() => setExplorationRootState(null)}
+            onClose={() => setExplorationSession(null)}
           />
         )}
       </div>

@@ -1,7 +1,7 @@
 import { GameState, HexPiece, PieceColor, opponentOf } from '../core/gameState';
 import { hexKey } from '../core/hexCoords';
 import { BoardThreatAnalysis, analyzeThreatenedPieces } from '../core/positionAnalysis';
-import { isKingInCheck } from '../core/ruleEngine';
+import { CheckStatusSymbol, getKingCheckStatus } from '../core/ruleEngine';
 import { searchAlphaBetaWithQuiescence } from './alphaBetaSearch';
 import { CandidateMoveScore, IBatchEvaluator } from './ports';
 import { TranspositionTable } from './transpositionTable';
@@ -18,12 +18,14 @@ export interface SideBestMoveForecast {
   readonly sideLabel: 'White' | 'Black';
   readonly isActiveTurn: boolean;
   readonly isInCheck: boolean;
+  readonly checkSymbol: CheckStatusSymbol | null;
   readonly topMoves: readonly CandidateMoveScore[];
   readonly bestPieces: readonly PieceForecastSummary[];
 }
 
 export interface ExplorationAnalysis {
   readonly threats: BoardThreatAnalysis;
+  readonly isCheckmate: boolean;
   readonly activeSideForecast: SideBestMoveForecast;
   readonly otherSideForecast: SideBestMoveForecast;
   readonly backendName: string;
@@ -78,6 +80,36 @@ export async function analyzeExplorationPosition(
 
   const activeColor = state.turn;
   const otherColor = opponentOf(activeColor);
+  const activeCheckStatus = getKingCheckStatus(state, activeColor);
+  const otherCheckStatus = getKingCheckStatus(state, otherColor);
+  const isCheckmate = activeCheckStatus?.isCheckmate === true;
+
+  if (isCheckmate) {
+    return {
+      threats,
+      isCheckmate: true,
+      activeSideForecast: {
+        color: activeColor,
+        sideLabel: activeColor === 'w' ? 'White' : 'Black',
+        isActiveTurn: true,
+        isInCheck: true,
+        checkSymbol: '#',
+        topMoves: [],
+        bestPieces: [],
+      },
+      otherSideForecast: {
+        color: otherColor,
+        sideLabel: otherColor === 'w' ? 'White' : 'Black',
+        isActiveTurn: false,
+        isInCheck: otherCheckStatus !== null,
+        checkSymbol: otherCheckStatus?.symbol ?? null,
+        topMoves: [],
+        bestPieces: [],
+      },
+      backendName: evaluator.backendName,
+      weightsVersion: evaluator.weightsVersion,
+    };
+  }
 
   const otherPerspectiveState: GameState = {
     ...state,
@@ -101,11 +133,13 @@ export async function analyzeExplorationPosition(
 
   return {
     threats,
+    isCheckmate: false,
     activeSideForecast: {
       color: activeColor,
       sideLabel: activeColor === 'w' ? 'White' : 'Black',
       isActiveTurn: true,
-      isInCheck: isKingInCheck(state, activeColor),
+      isInCheck: activeCheckStatus !== null,
+      checkSymbol: activeCheckStatus?.symbol ?? null,
       topMoves: activeSummary.topMoves,
       bestPieces: activeSummary.bestPieces,
     },
@@ -113,7 +147,8 @@ export async function analyzeExplorationPosition(
       color: otherColor,
       sideLabel: otherColor === 'w' ? 'White' : 'Black',
       isActiveTurn: false,
-      isInCheck: isKingInCheck(state, otherColor),
+      isInCheck: otherCheckStatus !== null,
+      checkSymbol: otherCheckStatus?.symbol ?? null,
       topMoves: otherSummary.topMoves,
       bestPieces: otherSummary.bestPieces,
     },

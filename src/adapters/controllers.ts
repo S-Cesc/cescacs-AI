@@ -1,5 +1,5 @@
 import { ExplorationAnalysis } from '../application/explorationService';
-import { GameMode, NetworkPeerRole } from '../application/ports';
+import { ExplorationTimelineNode, GameMode, NetworkPeerRole } from '../application/ports';
 import { GameCoordinator } from '../application/useCases';
 import { GameState, PieceColor, PieceType } from '../core/gameState';
 import { HexCoord } from '../core/hexCoords';
@@ -65,6 +65,10 @@ export class BoardController {
 
   public createExplorationSnapshot(): GameState {
     return this.coordinator.getStateSnapshot();
+  }
+
+  public createGameExplorationTimeline(): ExplorationTimelineNode[] | null {
+    return this.coordinator.createGameExplorationTimeline();
   }
 
   public getEvaluatorInfo(): { backendName: string; weightsVersion: string } {

@@ -9,8 +9,15 @@ import {
   PieceType,
 } from '../core/gameState';
 import { HexCoord } from '../core/hexCoords';
+import { CheckStatusSymbol } from '../core/ruleEngine';
 
-export type { GameArchiveStatus, GameOutcome, GameOutcomeReason, OfficialCescacsResult };
+export type {
+  CheckStatusSymbol,
+  GameArchiveStatus,
+  GameOutcome,
+  GameOutcomeReason,
+  OfficialCescacsResult,
+};
 
 export interface CandidateMoveScore {
   readonly move: Move;
@@ -30,6 +37,14 @@ export interface PendingPromotionViewModel {
   readonly to: HexCoord;
   readonly options: readonly PieceType[];
   readonly isDelayed: boolean;
+}
+
+export interface ExplorationTimelineNode {
+  readonly state: GameState;
+  readonly moveNotation: string | null;
+  readonly from: HexCoord | null;
+  readonly to: HexCoord | null;
+  readonly isRecordedGameMove: boolean;
 }
 
 export interface BoardCellViewModel {
@@ -78,14 +93,18 @@ export interface BoardViewModel {
   readonly turn: PieceColor;
   readonly moveNumber: number;
   readonly isInCheck: boolean;
+  readonly checkSymbol: CheckStatusSymbol | null;
+  readonly checkLabel: string | null;
   readonly statusMessage: string | null;
   readonly errorMessage: string | null;
   readonly cells: readonly BoardCellViewModel[];
   readonly moveLog: readonly string[];
   readonly lastMoveNotation: string | null;
+  readonly gameId: string;
   readonly initialPdtl: string;
   readonly isCustomInitialPosition: boolean;
   readonly pdtlString: string;
+  readonly gameAsciiText: string;
   readonly transcriptText: string;
   readonly gameArchiveJson: string;
   readonly emailDraft: EmailMoveDraftViewModel;
@@ -106,12 +125,14 @@ export interface BoardViewModel {
   readonly canLoadGame: boolean;
   readonly canEditPosition: boolean;
   readonly canSaveToOpeningBook: boolean;
+  readonly canExploreGame: boolean;
   readonly multiplayer: MultiplayerRoleState;
 }
 
 export interface IGamePresenter {
   present(snapshot: {
     state: GameState;
+    gameId: string;
     initialPdtl: string;
     selectedHex: HexCoord | null;
     legalTargets: readonly HexCoord[];
@@ -134,6 +155,7 @@ export interface IGamePresenter {
     canLoadGame: boolean;
     canEditPosition: boolean;
     canSaveToOpeningBook: boolean;
+    canExploreGame: boolean;
     multiplayer: MultiplayerRoleState;
   }): void;
 }
