@@ -1,0 +1,25 @@
+[Variant "C'escacs"]
+[Id "Cescacs-A0001-24"]
+[Annotator "Cescacs"]
+[AnnotatorId "0001"]
+[Date "2020-07-20"]
+[Result "0-3"]
+[DPTL "/28:v/27:1k/26:1jg/25:r1nr/24:pejep/23:pp2pp/22:2pjp2/21:4p3/11:3J4/9:4J3/8:3G3/7:2NN1P2/6:2P1Pd1/5:PPG2g/4:PE1EP/3:R3/2:2R/1:DK/0:V/ b KRrkr - 2"]
+
+{ Don't remember move was the 20th; DPTL without move number }
+1? …, GL5×GE5+^
+2. DE1×GE5, KRD-DE
+3. JE11×A23, GH26-G23
+4. DE5-A17, JF26-E23
+5. NE7-C17, D22-D20
+6. NC17-T18, JF22-C13+∞
+7. KG1-E1, DK6-E21+∞
+8. VF0-E5, DE21-K16+∞
+9. KE1-D2, JE23-K8
+10. NT18-B22+^, KD26-C25
+11. JA23×C23, GG23×JC23
+12. GF8-B20+^, GC23×GB20
+13. DA17×GB20, RE27×VE5
+14. DB20-C19+∞, ED24-C21
+15. RH2×RE5, DK16-F20
+16. DC19-E25#
