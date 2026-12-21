@@ -2,7 +2,11 @@ import { GameState, HexPiece, PieceColor, opponentOf } from '../core/gameState';
 import { hexKey } from '../core/hexCoords';
 import { BoardThreatAnalysis, analyzeThreatenedPieces } from '../core/positionAnalysis';
 import { CheckStatusSymbol, getKingCheckStatus } from '../core/ruleEngine';
-import { searchAlphaBetaWithQuiescence } from './alphaBetaSearch';
+import {
+  DEFAULT_ALPHA_BETA_DEPTH,
+  computeSearchBudgetsForDepth,
+  searchAlphaBetaWithQuiescence,
+} from './alphaBetaSearch';
 import { CandidateMoveScore, IBatchEvaluator } from './ports';
 import { TranspositionTable } from './transpositionTable';
 
@@ -74,7 +78,8 @@ export async function analyzeExplorationPosition(
   state: GameState,
   evaluator: IBatchEvaluator,
   topN = 5,
-  tt?: TranspositionTable
+  tt?: TranspositionTable,
+  maxDepth = DEFAULT_ALPHA_BETA_DEPTH
 ): Promise<ExplorationAnalysis> {
   const threats = analyzeThreatenedPieces(state);
 
@@ -117,14 +122,19 @@ export async function analyzeExplorationPosition(
     enPassantField: '-',
   };
 
+  const activeBudget = computeSearchBudgetsForDepth(maxDepth, 'exploration');
+  const otherBudget = computeSearchBudgetsForDepth(Math.max(1, activeBudget.maxDepth - 1), 'exploration');
+
   const activeSearch = await searchAlphaBetaWithQuiescence(state, evaluator, {
-    maxDepth: 3,
-    timeBudgetMs: 450,
+    maxDepth: activeBudget.maxDepth,
+    timeBudgetMs: activeBudget.timeBudgetMs,
+    maxNodes: activeBudget.maxNodes,
     tt,
   });
   const otherSearch = await searchAlphaBetaWithQuiescence(otherPerspectiveState, evaluator, {
-    maxDepth: 2,
-    timeBudgetMs: 350,
+    maxDepth: otherBudget.maxDepth,
+    timeBudgetMs: otherBudget.timeBudgetMs,
+    maxNodes: otherBudget.maxNodes,
     tt,
   });
 

@@ -37,6 +37,61 @@ import {
   TranspositionTable,
 } from './transpositionTable';
 
+export const MIN_ALPHA_BETA_DEPTH = 1;
+export const MAX_ALPHA_BETA_DEPTH = 10;
+export const DEFAULT_ALPHA_BETA_DEPTH = 3;
+
+export function clampAlphaBetaDepth(depth: number): number {
+  if (!Number.isFinite(depth)) return DEFAULT_ALPHA_BETA_DEPTH;
+  return Math.max(MIN_ALPHA_BETA_DEPTH, Math.min(MAX_ALPHA_BETA_DEPTH, Math.round(depth)));
+}
+
+export interface DepthScaledSearchBudget {
+  readonly maxDepth: number;
+  readonly timeBudgetMs: number;
+  readonly maxNodes: number;
+}
+
+const STANDARD_BUDGET_BY_DEPTH: Readonly<Record<number, { timeBudgetMs: number; maxNodes: number }>> = {
+  1: { timeBudgetMs: 450, maxNodes: 15_000 },
+  2: { timeBudgetMs: 800, maxNodes: 25_000 },
+  3: { timeBudgetMs: 1400, maxNodes: 40_000 },
+  4: { timeBudgetMs: 3000, maxNodes: 100_000 },
+  5: { timeBudgetMs: 6000, maxNodes: 250_000 },
+  6: { timeBudgetMs: 12000, maxNodes: 600_000 },
+  7: { timeBudgetMs: 22000, maxNodes: 1_400_000 },
+  8: { timeBudgetMs: 36000, maxNodes: 3_000_000 },
+  9: { timeBudgetMs: 55000, maxNodes: 6_000_000 },
+  10: { timeBudgetMs: 80000, maxNodes: 12_000_000 },
+};
+
+const EXPLORATION_BUDGET_BY_DEPTH: Readonly<Record<number, { timeBudgetMs: number; maxNodes: number }>> = {
+  1: { timeBudgetMs: 250, maxNodes: 10_000 },
+  2: { timeBudgetMs: 350, maxNodes: 18_000 },
+  3: { timeBudgetMs: 450, maxNodes: 30_000 },
+  4: { timeBudgetMs: 1200, maxNodes: 70_000 },
+  5: { timeBudgetMs: 2500, maxNodes: 160_000 },
+  6: { timeBudgetMs: 5000, maxNodes: 350_000 },
+  7: { timeBudgetMs: 9000, maxNodes: 800_000 },
+  8: { timeBudgetMs: 14000, maxNodes: 1_600_000 },
+  9: { timeBudgetMs: 20000, maxNodes: 3_000_000 },
+  10: { timeBudgetMs: 28000, maxNodes: 5_000_000 },
+};
+
+export function computeSearchBudgetsForDepth(
+  depth: number,
+  profile: 'standard' | 'exploration' = 'standard'
+): DepthScaledSearchBudget {
+  const maxDepth = clampAlphaBetaDepth(depth);
+  const table = profile === 'exploration' ? EXPLORATION_BUDGET_BY_DEPTH : STANDARD_BUDGET_BY_DEPTH;
+  const entry = table[maxDepth] ?? table[DEFAULT_ALPHA_BETA_DEPTH];
+  return {
+    maxDepth,
+    timeBudgetMs: entry.timeBudgetMs,
+    maxNodes: entry.maxNodes,
+  };
+}
+
 export interface AlphaBetaSearchOptions {
   readonly maxDepth?: number;
   readonly timeBudgetMs?: number;

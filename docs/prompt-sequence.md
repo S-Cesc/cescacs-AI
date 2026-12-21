@@ -1285,3 +1285,46 @@ Gemini 4 Neon
 Ran for ~1min 30s (2026-12-21 05:51:19–05:52:50 -08:00)
 
 Optimitzat: a **Explore Board** i **Explore Game** els moviments suggerits ja no es calculen automàticament en cada pas, sinó només sota demanda amb el nou botó **Suggest Moves** (disponible a la barra superior i al panell de previsions, amb memòria cau per posició per recuperar-los a l'instant si hi tornes). A més, s'han eliminat les crides innecessàries a `generateAllLegalMoves` en cada avanç o retrocés (enrocs, promocions diferides i amenaces al pas/menyspreu), de manera que avançar i retrocedir ara és instantani.
+
+---
+
+<mark>Seria possible construir un client light-weigth que fos una pàgina HTML estàtica? No construeixis res encara, només fes una planificació i preguntes si és requereixen.</mark>
+
+<mark>Respostes de planificació: Carpeta estàtica mínima (HTML + JS + CSS); funcionalitats completes (Humà vs Humà, CTL-PGN i PDTL, visor pas a pas, motor IA lleuger al navegador, joc en xarxa P2P WebRTC sense servidor); script de build que reutilitza el motor actual; selector d'idioma (Català i Anglès).</mark>
+
+<mark>- Incorpora un mòdul cuda-wasm per a webassembly que, en cas que el client tingui disponible una targeta gràfica nVidia amb capacitat de càlcul CUDA pugui oferir un bon resultat per a l'opció "Suggerir jugada".
+- La visualització pot canviar depenent de la mida de la pantalla. Per a pantalles suficientment grans es faran servir imatges gràfiques per a les fitxes (veure exemple de les imatges en "https://cescacs.github.io/") en comptes de les lletres identificatives. En el fitxer SVG "cescacs-pointy.svg" del repositori de GitHub /cescacs.typescript propietat de cescacs ("https://github.com/cescacs/cescacs.typescript/blob/master/cescacs-pointy.svg") n'hi ha la definició dels símbols per a les peces blanques i negres.</mark>
+
+<mark>Proceed</mark>
+Gemini 4 Neon
+Ran for ~11min 30s (2026-12-21 07:00:59–07:12:30 -08:00)
+
+S'ha construït el client estàtic lleuger **C'escacs Lite** a `dist-lite/` (i accessible també a `/lite/index.html`) amb el nou script `npm run build:lite`, reutilitzant el motor de regles, cerca i WebRTC P2P del projecte principal en una carpeta mínima d'HTML, CSS, JS, Web Worker i WebAssembly (~254 KB en total). Inclou joc local i contra la màquina, càrrega i desat CTL-PGN/PDTL, visor pas a pas, multijugador P2P sense servidor, selector d'idioma (Català i Anglès), renderitzat responsiu amb els símbols SVG oficials de `cescacs-pointy.svg` en pantalles grans (o lletres CTL en pantalles petites) i el mòdul híbrid `cuda-wasm` (WebGPU en GPU NVIDIA/compatible, WebAssembly natiu i pont CUDA local opcional) per a «Suggerir jugada».
+
+---
+
+<mark>En C'escacs Lite el pont CUDA local és també actiu en el motor IA integrat al navegador per jugar humà-màquina?</mark>
+Gemini 4 Neon
+Ran for ~20s (2026-12-21 07:20:17–07:20:37 -08:00)
+
+Sí: tant el motor IA del mode **Humà vs Màquina** com el botó **Suggerir jugada** comparteixen exactament el mateix treballador i la mateixa instància de `CudaWasmEvaluator`, de manera que un cop actives i proves el pont **CUDA local** (desactivat per defecte fins que l'habilites), queda actiu per a totes dues funcions. Ara bé, convé tenir present un matís d'arquitectura: durant la cerca Alpha-Beta recursiva, les avaluacions síncrones node a node continuen executant-se a la CPU del navegador (per evitar la latència d'una petició HTTP a cada fulla), mentre que el pont CUDA local rep i avalua per lots (`evaluateBatch`) les mostres de fulles al final de la cerca (si vols que el pont CUDA o WebGPU/WASM puntuï i reordeni activament els candidats o profunditats completes per lots durant la cerca, ho podem millorar).
+
+---
+
+<mark>Vull afegir, en totes dues versions, la Lite i el prototip, una interfície per seleccionar la profunditat de cerca Alpha-Beta. Inicialment posicionat en un valor per defecte (el valor que fa servir actualment), però que es pugui establir manualment fins a un valor "raonable" en una màquina potent (8 o potser 10?)</mark>
+Gemini 4 Neon
+Ran for ~3min 30s (2026-12-21 07:25:17–07:28:50 -08:00)
+
+S'ha afegit el selector de profunditat de cerca Alpha-Beta (`1` a `10` semijugades, posicionat per defecte a `3` i desat automàticament al navegador) tant al prototip principal (a la barra superior de partida i al panell **Analysis / Engine Backend & Search**) com a **C'escacs Lite** (al panell principal **Partida**, amb desplegable i lliscador sincronitzats en Català i Anglès). A més, els pressupostos de temps i nodes s'escalen automàticament amb la profunditat escollida per aprofitar màquines potents en nivells alts (fins a 10), i s'ha recompilat la carpeta estàtica `dist-lite/` (i `/lite/index.html`).
+
+---
+
+<mark>Vull afegir també la visualització de l'avaluació de l'hexcaquer en la posició actual per a blanques i negres, indicant entre parèntesi amb la lletra grega delta l'increment de l'última jugada, increment informatiu, que ja hi serà sumat. Només s'ha de visualitzar l'increment de l'última jugada, és a dir, només apareixerà per a les blanques, si han jugat blanques, o per les negres, si han jugat negres. Aquesta visualització ha de ser discreta, i en lletra mes aviat petita.</mark>
+Gemini 4 Neon
+Ran for ~2min 45s (2026-12-21 07:37:40–07:40:25 -08:00)
+
+S'ha afegit una línia discreta d'avaluació de l'hexcaquer en lletra petita (`11px`, monoespaiada i suau) tant al prototip principal (tauler principal, **Explore Board** i **Explore Game**) com a **C'escacs Lite** (actualitzada també en navegar pel visor). Mostra en tot moment la puntuació estàtica de la posició actual per a Blanques i per a Negres, i mostra l'increment informatiu `(Δ...)` ja sumat únicament al costat que acaba de jugar (cap increment a la posició inicial), recompilant també `dist-lite/` i `/lite/index.html`.
+
+
+
+

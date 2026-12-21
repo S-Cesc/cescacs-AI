@@ -15,6 +15,11 @@ import {
   Upload,
 } from 'lucide-react';
 import { BoardController, TextCommandController } from '../adapters/controllers';
+import {
+  DEFAULT_ALPHA_BETA_DEPTH,
+  MAX_ALPHA_BETA_DEPTH,
+  MIN_ALPHA_BETA_DEPTH,
+} from '../application/alphaBetaSearch';
 import { BoardViewModel, ExplorationTimelineNode, GameMode } from '../application/ports';
 import {
   GameState,
@@ -392,6 +397,33 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 whitespace-nowrap shrink-0">
+              <span className="font-medium">Depth</span>
+              <select
+                aria-label="Alpha-Beta search depth"
+                value={viewModel.searchDepth}
+                disabled={viewModel.isComputing}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  boardController.handleSetSearchDepth(next);
+                  try {
+                    window.localStorage.setItem('cescacs-proto-search-depth', String(next));
+                  } catch {
+                    // Ignore storage errors
+                  }
+                }}
+                className="px-2 py-1 text-xs font-mono font-semibold text-slate-900 bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:border-slate-900 disabled:opacity-45"
+              >
+                {Array.from(
+                  { length: MAX_ALPHA_BETA_DEPTH - MIN_ALPHA_BETA_DEPTH + 1 },
+                  (_, i) => MIN_ALPHA_BETA_DEPTH + i
+                ).map((d) => (
+                  <option key={d} value={d}>
+                    d{d}{d === DEFAULT_ALPHA_BETA_DEPTH ? ' (def)' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
             {viewModel.hasHuman && viewModel.matchStatus !== 'finished' && (
               <>
                 {viewModel.matchStatus === 'paused' ? (
@@ -634,6 +666,66 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
                     <span className="text-slate-700">Custom Initial</span>
                   </>
                 )}
+              </div>
+              <div
+                className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 mt-1 font-mono tabular-nums"
+                aria-label="Current board evaluation"
+              >
+                <span>Eval</span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  White{' '}
+                  <span className="text-slate-600">
+                    {viewModel.boardEvaluation.whiteCp > 0
+                      ? `+${viewModel.boardEvaluation.whiteCp}`
+                      : viewModel.boardEvaluation.whiteCp}{' '}
+                    cp
+                  </span>
+                  {viewModel.boardEvaluation.whiteDeltaCp !== null && (
+                    <span
+                      className={
+                        viewModel.boardEvaluation.whiteDeltaCp > 0
+                          ? 'ml-1 text-emerald-700/80'
+                          : viewModel.boardEvaluation.whiteDeltaCp < 0
+                            ? 'ml-1 text-rose-700/80'
+                            : 'ml-1 text-slate-400'
+                      }
+                    >
+                      (Δ
+                      {viewModel.boardEvaluation.whiteDeltaCp > 0
+                        ? `+${viewModel.boardEvaluation.whiteDeltaCp}`
+                        : viewModel.boardEvaluation.whiteDeltaCp}
+                      )
+                    </span>
+                  )}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Black{' '}
+                  <span className="text-slate-600">
+                    {viewModel.boardEvaluation.blackCp > 0
+                      ? `+${viewModel.boardEvaluation.blackCp}`
+                      : viewModel.boardEvaluation.blackCp}{' '}
+                    cp
+                  </span>
+                  {viewModel.boardEvaluation.blackDeltaCp !== null && (
+                    <span
+                      className={
+                        viewModel.boardEvaluation.blackDeltaCp > 0
+                          ? 'ml-1 text-emerald-700/80'
+                          : viewModel.boardEvaluation.blackDeltaCp < 0
+                            ? 'ml-1 text-rose-700/80'
+                            : 'ml-1 text-slate-400'
+                      }
+                    >
+                      (Δ
+                      {viewModel.boardEvaluation.blackDeltaCp > 0
+                        ? `+${viewModel.boardEvaluation.blackDeltaCp}`
+                        : viewModel.boardEvaluation.blackDeltaCp}
+                      )
+                    </span>
+                  )}
+                </span>
               </div>
             </div>
 

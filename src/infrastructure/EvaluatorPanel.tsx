@@ -5,6 +5,11 @@ import {
   CudaEvaluatorAdapter,
   CudaHealthInfo,
 } from '../adapters/cudaEvaluatorAdapter';
+import {
+  DEFAULT_ALPHA_BETA_DEPTH,
+  MAX_ALPHA_BETA_DEPTH,
+  MIN_ALPHA_BETA_DEPTH,
+} from '../application/alphaBetaSearch';
 import { CandidateMoveScore, OpeningBookMoveCandidate } from '../application/ports';
 
 export type EvaluatorMode = 'cpu' | 'cuda';
@@ -12,6 +17,8 @@ export type EvaluatorMode = 'cpu' | 'cuda';
 interface EvaluatorPanelProps {
   mode: EvaluatorMode;
   onSelectMode: (mode: EvaluatorMode) => void;
+  searchDepth: number;
+  onChangeSearchDepth: (depth: number) => void;
   cudaAdapter: CudaEvaluatorAdapter;
   candidateMoves: readonly CandidateMoveScore[];
   bookMoves?: readonly OpeningBookMoveCandidate[];
@@ -24,6 +31,8 @@ interface EvaluatorPanelProps {
 export const EvaluatorPanel: React.FC<EvaluatorPanelProps> = ({
   mode,
   onSelectMode,
+  searchDepth,
+  onChangeSearchDepth,
   cudaAdapter,
   candidateMoves,
   bookMoves = [],
@@ -79,6 +88,71 @@ export const EvaluatorPanel: React.FC<EvaluatorPanelProps> = ({
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
             <span>Computing</span>
           </span>
+        )}
+      </div>
+
+      {/* Alpha-Beta Search Depth Control */}
+      <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <label
+            htmlFor="proto-ab-depth-select"
+            className="text-xs font-semibold text-slate-800"
+          >
+            Alpha-Beta Search Depth
+          </label>
+          <div className="flex items-center gap-2">
+            {searchDepth !== DEFAULT_ALPHA_BETA_DEPTH && (
+              <button
+                type="button"
+                disabled={isComputing}
+                onClick={() => onChangeSearchDepth(DEFAULT_ALPHA_BETA_DEPTH)}
+                className="text-[11px] font-medium text-teal-700 hover:text-teal-900 underline underline-offset-2 disabled:opacity-45"
+              >
+                Reset ({DEFAULT_ALPHA_BETA_DEPTH})
+              </button>
+            )}
+            <select
+              id="proto-ab-depth-select"
+              value={searchDepth}
+              disabled={isComputing}
+              onChange={(e) => onChangeSearchDepth(Number(e.target.value))}
+              className="px-2 py-1 text-xs font-mono font-semibold text-slate-900 bg-white border border-slate-200 rounded-md focus:outline-none focus:border-slate-900 disabled:opacity-50"
+            >
+              {Array.from(
+                { length: MAX_ALPHA_BETA_DEPTH - MIN_ALPHA_BETA_DEPTH + 1 },
+                (_, i) => MIN_ALPHA_BETA_DEPTH + i
+              ).map((d) => (
+                <option key={d} value={d}>
+                  {d} ply{d === DEFAULT_ALPHA_BETA_DEPTH ? ' (Default)' : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <input
+          type="range"
+          min={MIN_ALPHA_BETA_DEPTH}
+          max={MAX_ALPHA_BETA_DEPTH}
+          step={1}
+          value={searchDepth}
+          disabled={isComputing}
+          aria-label="Alpha-Beta search depth"
+          onChange={(e) => onChangeSearchDepth(Number(e.target.value))}
+          className="w-full accent-teal-700 cursor-pointer disabled:opacity-50"
+        />
+
+        <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 tabular-nums">
+          <span>{MIN_ALPHA_BETA_DEPTH} ply (Fast)</span>
+          <span>{DEFAULT_ALPHA_BETA_DEPTH} (Default)</span>
+          <span>{MAX_ALPHA_BETA_DEPTH} ply (Deep)</span>
+        </div>
+
+        {searchDepth >= 7 && (
+          <p className="text-[11px] text-amber-800">
+            High depth ({searchDepth} ply): iterative deepening scales time/node budget and works
+            best on fast multi-core CPUs or NVIDIA CUDA.
+          </p>
         )}
       </div>
 

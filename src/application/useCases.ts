@@ -25,11 +25,17 @@ import {
   ExplorationAnalysis,
   analyzeExplorationPosition,
 } from './explorationService';
-import { searchAlphaBetaWithQuiescence } from './alphaBetaSearch';
+import {
+  DEFAULT_ALPHA_BETA_DEPTH,
+  clampAlphaBetaDepth,
+  computeSearchBudgetsForDepth,
+  searchAlphaBetaWithQuiescence,
+} from './alphaBetaSearch';
 import { HistoryTable } from './historyTable';
 import { TranspositionTable } from './transpositionTable';
 import {
   AvailableCastlingViewModel,
+  BoardEvaluationViewModel,
   CandidateMoveScore,
   ExplorationTimelineNode,
   GameMode,
@@ -114,6 +120,9 @@ export class GameCoordinator {
   private gameOutcome: GameOutcome | null = null;
   private pendingDrawOfferBy: PieceColor | null = null;
   private isComputing = false;
+  private searchDepth = DEFAULT_ALPHA_BETA_DEPTH;
+  private currentWhiteEvalCp = 0;
+  private previousWhiteEvalCp: number | null = null;
   private searchToken = 0;
   private engineTimerId: number | null = null;
 
@@ -140,6 +149,8 @@ export class GameCoordinator {
       this.state.history,
       this.state
     );
+    this.previousWhiteEvalCp = null;
+    this.currentWhiteEvalCp = this.evaluateStateWhiteCp(this.state);
     this.gameOutcome = detectTerminalOutcome(this.state, this.positionKeys);
     if (this.gameOutcome) {
       this.matchStatus = 'finished';
@@ -231,11 +242,50 @@ export class GameCoordinator {
     return this.evaluator;
   }
 
+  public getSearchDepth(): number {
+    return this.searchDepth;
+  }
+
+  public setSearchDepth(depth: number): void {
+    const clamped = clampAlphaBetaDepth(depth);
+    if (clamped === this.searchDepth) return;
+    this.searchDepth = clamped;
+    this.publish();
+  }
+
+  public evaluateStateWhiteCp(state: GameState): number {
+    return this.evaluator.evaluateSingleSync ? this.evaluator.evaluateSingleSync(state) : 0;
+  }
+
+  private buildBoardEvaluation(): BoardEvaluationViewModel {
+    const whiteCp = this.currentWhiteEvalCp;
+    const blackCp = -whiteCp;
+    const lastMoveColor = this.state.lastMove?.piece.color ?? null;
+    const hasPrev = this.previousWhiteEvalCp !== null && lastMoveColor !== null;
+    const whiteDeltaCp =
+      hasPrev && lastMoveColor === 'w' ? whiteCp - this.previousWhiteEvalCp! : null;
+    const blackDeltaCp =
+      hasPrev && lastMoveColor === 'b' ? blackCp - -this.previousWhiteEvalCp! : null;
+    return {
+      whiteCp,
+      blackCp,
+      lastMoveColor,
+      whiteDeltaCp,
+      blackDeltaCp,
+    };
+  }
+
   public async analyzePositionForBothSides(
     state: GameState,
     topN = 5
   ): Promise<ExplorationAnalysis> {
-    return analyzeExplorationPosition(state, this.evaluator, topN, this.transpositionTable);
+    return analyzeExplorationPosition(
+      state,
+      this.evaluator,
+      topN,
+      this.transpositionTable,
+      this.searchDepth
+    );
   }
 
   private isSideHuman(color: PieceColor): boolean {
@@ -616,6 +666,8 @@ export class GameCoordinator {
     this.state = parsed.state;
     this.initialPdtl = '';
     this.positionKeys = [computeZobristKey(this.state)];
+    this.previousWhiteEvalCp = null;
+    this.currentWhiteEvalCp = this.evaluateStateWhiteCp(this.state);
     this.selectedHex = null;
     this.legalMovesForSelection = [];
     this.pendingPromotion = null;
@@ -928,7 +980,9 @@ export class GameCoordinator {
       sourceLabel?: string;
     }
   ): void {
+    this.previousWhiteEvalCp = this.currentWhiteEvalCp;
     this.state = nextState;
+    this.currentWhiteEvalCp = this.evaluateStateWhiteCp(this.state);
     this.positionKeys.push(computeZobristKey(this.state));
     this.selectedHex = null;
     this.legalMovesForSelection = [];
@@ -1022,7 +1076,7 @@ export class GameCoordinator {
     this.selectedHex = null;
     this.legalMovesForSelection = [];
     this.errorMessage = null;
-    this.statusMessage = `Computer (${colorLabel(this.state.turn)}) is thinking...`;
+    this.statusMessage = `Computer (${colorLabel(this.state.turn)}) is thinking (d${this.searchDepth})...`;
     this.publish();
 
     // Yield briefly so the computing indicator and board lock render immediately
@@ -1036,9 +1090,11 @@ export class GameCoordinator {
     }
 
     try {
+      const budget = computeSearchBudgetsForDepth(this.searchDepth, 'standard');
       const result = await searchAlphaBetaWithQuiescence(this.state, this.evaluator, {
-        maxDepth: 3,
-        timeBudgetMs: 1400,
+        maxDepth: budget.maxDepth,
+        timeBudgetMs: budget.timeBudgetMs,
+        maxNodes: budget.maxNodes,
         tt: this.transpositionTable,
         history: this.historyTable,
         positionHistoryKeys: this.positionKeys,
@@ -1120,6 +1176,8 @@ export class GameCoordinator {
       this.state.history,
       this.state
     );
+    this.previousWhiteEvalCp = null;
+    this.currentWhiteEvalCp = this.evaluateStateWhiteCp(this.state);
     this.selectedHex = null;
     this.legalMovesForSelection = [];
     this.pendingPromotion = null;
@@ -1172,6 +1230,7 @@ export class GameCoordinator {
     }
 
     let runningState = baseParsed.state;
+    let prevRunningState: GameState | null = null;
     const appliedNotations: string[] = [];
 
     for (let i = 0; i < moves.length; i++) {
@@ -1200,6 +1259,7 @@ export class GameCoordinator {
         return;
       }
 
+      prevRunningState = runningState;
       runningState = applied.state;
       appliedNotations.push(formatCtlAnMove(applied.move));
     }
@@ -1209,6 +1269,10 @@ export class GameCoordinator {
     this.gameId = generateCescacsAiGameId();
     this.initialPdtl = normalizedInitial;
     this.state = runningState;
+    this.previousWhiteEvalCp = prevRunningState
+      ? this.evaluateStateWhiteCp(prevRunningState)
+      : null;
+    this.currentWhiteEvalCp = this.evaluateStateWhiteCp(this.state);
     this.positionKeys = rebuildPositionHistoryKeys(
       this.initialPdtl,
       this.state.history,
@@ -1323,9 +1387,11 @@ export class GameCoordinator {
     this.publish();
 
     try {
+      const budget = computeSearchBudgetsForDepth(this.searchDepth, 'standard');
       const result = await searchAlphaBetaWithQuiescence(this.state, this.evaluator, {
-        maxDepth: 3,
-        timeBudgetMs: 1400,
+        maxDepth: budget.maxDepth,
+        timeBudgetMs: budget.timeBudgetMs,
+        maxNodes: budget.maxNodes,
         tt: this.transpositionTable,
         history: this.historyTable,
         positionHistoryKeys: this.positionKeys,
@@ -1381,6 +1447,8 @@ export class GameCoordinator {
       canEditPosition: caps.canEditPosition,
       canSaveToOpeningBook: caps.canSaveToOpeningBook,
       canExploreGame: caps.canExploreGame,
+      searchDepth: this.searchDepth,
+      boardEvaluation: this.buildBoardEvaluation(),
       multiplayer: this.getMultiplayerState(),
     });
   }

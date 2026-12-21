@@ -23,6 +23,10 @@ export class BoardController {
     this.coordinator.setGameMode(mode);
   }
 
+  public handleSetSearchDepth(depth: number): void {
+    this.coordinator.setSearchDepth(depth);
+  }
+
   public handlePauseGame(): void {
     this.coordinator.pauseGame();
   }
@@ -73,6 +77,10 @@ export class BoardController {
 
   public getEvaluatorInfo(): { backendName: string; weightsVersion: string } {
     return this.coordinator.getEvaluatorInfo();
+  }
+
+  public evaluateBoardStateSync(state: GameState): number {
+    return this.coordinator.evaluateStateWhiteCp(state);
   }
 
   public analyzePositionForBothSides(

@@ -1,6 +1,7 @@
 import {
   AvailableCastlingViewModel,
   BoardCellViewModel,
+  BoardEvaluationViewModel,
   BoardViewModel,
   CandidateMoveScore,
   GameMode,
@@ -61,6 +62,8 @@ export class BoardPresenter implements IGamePresenter {
     canEditPosition: boolean;
     canSaveToOpeningBook: boolean;
     canExploreGame: boolean;
+    searchDepth: number;
+    boardEvaluation: BoardEvaluationViewModel;
     multiplayer: MultiplayerRoleState;
   }): void {
     const {
@@ -89,6 +92,8 @@ export class BoardPresenter implements IGamePresenter {
       canEditPosition,
       canSaveToOpeningBook,
       canExploreGame,
+      searchDepth,
+      boardEvaluation,
       multiplayer,
     } = snapshot;
 
@@ -175,6 +180,8 @@ export class BoardPresenter implements IGamePresenter {
       canEditPosition,
       canSaveToOpeningBook,
       canExploreGame,
+      searchDepth,
+      boardEvaluation,
       multiplayer,
     };
 

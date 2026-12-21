@@ -88,6 +88,14 @@ export interface MultiplayerRoleState {
   readonly localColor: PieceColor | null;
 }
 
+export interface BoardEvaluationViewModel {
+  readonly whiteCp: number;
+  readonly blackCp: number;
+  readonly lastMoveColor: PieceColor | null;
+  readonly whiteDeltaCp: number | null;
+  readonly blackDeltaCp: number | null;
+}
+
 export interface BoardViewModel {
   readonly turnLabel: string;
   readonly turn: PieceColor;
@@ -126,6 +134,8 @@ export interface BoardViewModel {
   readonly canEditPosition: boolean;
   readonly canSaveToOpeningBook: boolean;
   readonly canExploreGame: boolean;
+  readonly searchDepth: number;
+  readonly boardEvaluation: BoardEvaluationViewModel;
   readonly multiplayer: MultiplayerRoleState;
 }
 
@@ -156,6 +166,8 @@ export interface IGamePresenter {
     canEditPosition: boolean;
     canSaveToOpeningBook: boolean;
     canExploreGame: boolean;
+    searchDepth: number;
+    boardEvaluation: BoardEvaluationViewModel;
     multiplayer: MultiplayerRoleState;
   }): void;
 }

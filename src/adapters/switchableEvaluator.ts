@@ -28,6 +28,13 @@ export class SwitchableBatchEvaluator implements IBatchEvaluator {
     this.active = next;
   }
 
+  public evaluateSingleSync(state: GameState): number {
+    if (this.active.evaluateSingleSync) {
+      return this.active.evaluateSingleSync(state);
+    }
+    return 0;
+  }
+
   public evaluateBatch(states: readonly GameState[]): Promise<readonly number[]> {
     return this.active.evaluateBatch(states);
   }

@@ -12,6 +12,10 @@ import { SwitchableNetworkTransport } from './adapters/network/switchableTranspo
 import { WebBluetoothNetworkTransport } from './adapters/network/webBluetoothTransport';
 import { WebRtcLanTransport } from './adapters/network/webRtcLanTransport';
 import { WebSocketNetworkTransport } from './adapters/network/webSocketTransport';
+import {
+  DEFAULT_ALPHA_BETA_DEPTH,
+  clampAlphaBetaDepth,
+} from './application/alphaBetaSearch';
 import { BoardViewModel, NetworkMessageDTO, TransportState } from './application/ports';
 import { GameCoordinator } from './application/useCases';
 import { INITIAL_CESCACS_PDTL } from './core/gameState';
@@ -84,6 +88,14 @@ export default function App() {
       switchableTransport,
       switchableEvaluator
     );
+    try {
+      const savedDepth = window.localStorage.getItem('cescacs-proto-search-depth');
+      if (savedDepth !== null) {
+        coordinator.setSearchDepth(clampAlphaBetaDepth(Number(savedDepth)));
+      }
+    } catch {
+      // Ignore storage access errors
+    }
     const openingBook = new CescacsOpeningBook(true);
     const boardController = new BoardController(coordinator);
     const textController = new TextCommandController(coordinator);
@@ -149,6 +161,16 @@ export default function App() {
     wiring.switchableEvaluator.setEvaluator(
       mode === 'cuda' ? wiring.cudaEvaluator : wiring.cpuEvaluator
     );
+  };
+
+  const handleChangeSearchDepth = (depth: number) => {
+    const clamped = clampAlphaBetaDepth(depth);
+    wiring.boardController.handleSetSearchDepth(clamped);
+    try {
+      window.localStorage.setItem('cescacs-proto-search-depth', String(clamped));
+    } catch {
+      // Ignore storage access errors
+    }
   };
 
   const handleDownloadContext = () => {
@@ -279,6 +301,8 @@ export default function App() {
               <EvaluatorPanel
                 mode={evaluatorMode}
                 onSelectMode={handleSelectEvaluatorMode}
+                searchDepth={viewModel.searchDepth ?? DEFAULT_ALPHA_BETA_DEPTH}
+                onChangeSearchDepth={handleChangeSearchDepth}
                 cudaAdapter={wiring.cudaEvaluator}
                 candidateMoves={viewModel.candidateMoves}
                 bookMoves={wiring.openingBook.lookup(wiring.coordinator.getState())}

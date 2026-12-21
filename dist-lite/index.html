@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="ca">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>C'escacs Lite</title>
+    <meta
+      name="description"
+      content="Client web estàtic ultralleuger per a C'escacs (169 hexcacs CTL, CTL-PGN, IA cuda-wasm i P2P WebRTC)."
+    />
+    <link rel="stylesheet" href="./cescacs-lite.css" />
+  </head>
+  <body>
+    <header class="lite-header">
+      <div class="lite-header-inner">
+        <span class="lite-brand" id="lite-brand">C'escacs</span>
+        <nav class="lite-nav" aria-label="Primary">
+          <button type="button" class="lite-nav-btn" data-tab="game" aria-current="page">
+            Partida
+          </button>
+          <button type="button" class="lite-nav-btn" data-tab="archive">Arxiu</button>
+          <button type="button" class="lite-nav-btn" data-tab="p2p">P2P</button>
+        </nav>
+        <button type="button" class="lite-primary-btn" id="btn-new-game">Nova partida</button>
+      </div>
+    </header>
+
+    <main class="lite-main">
+      <!-- Left Column: Interactive 169-Hex Board -->
+      <section class="lite-card" aria-label="Board">
+        <div class="lite-status-row">
+          <div class="lite-status-meta" id="status-meta"></div>
+          <div class="lite-actions-row" style="margin-top: 0">
+            <button type="button" class="lite-btn" id="btn-pause-resume"></button>
+            <button type="button" class="lite-btn" id="btn-offer-draw"></button>
+            <button type="button" class="lite-btn lite-btn-danger" id="btn-resign"></button>
+          </div>
+        </div>
+        <div class="lite-eval-line" id="eval-line" aria-label="Board evaluation"></div>
+
+        <div class="lite-toolbar">
+          <div class="lite-seg" role="group" aria-label="Language" id="seg-lang">
+            <button type="button" data-lang="ca" aria-pressed="true">CA</button>
+            <button type="button" data-lang="en" aria-pressed="false">EN</button>
+          </div>
+
+          <div class="lite-seg" role="group" aria-label="Piece style" id="seg-pieces">
+            <button type="button" data-piece-mode="auto" aria-pressed="true"></button>
+            <button type="button" data-piece-mode="symbols" aria-pressed="false"></button>
+            <button type="button" data-piece-mode="letters" aria-pressed="false"></button>
+          </div>
+
+          <button type="button" class="lite-btn" id="btn-coords"></button>
+          <button type="button" class="lite-btn" id="btn-flip"></button>
+          <button type="button" class="lite-btn" id="btn-sound"></button>
+        </div>
+
+        <div id="draw-banner" class="lite-draw-banner lite-hidden"></div>
+
+        <div class="lite-board-wrap" id="board-container"></div>
+
+        <div id="castling-bar" class="lite-castling-bar lite-hidden"></div>
+        <div id="notice-bar" class="lite-notice"></div>
+      </section>
+
+      <!-- Right Column: Context Tabs (Game + Viewer + cuda-wasm / Archive / P2P) -->
+      <aside class="lite-side">
+        <!-- TAB 1: GAME + VIEWER + SUGGEST MOVE -->
+        <div id="panel-game" class="lite-card">
+          <div class="lite-form-grid">
+            <div class="lite-field">
+              <label for="sel-mode" id="lbl-mode"></label>
+              <select id="sel-mode" class="lite-select">
+                <option value="human-human"></option>
+                <option value="human-ai-w"></option>
+                <option value="human-ai-b"></option>
+              </select>
+            </div>
+            <div class="lite-field">
+              <label for="sel-search-depth" id="lbl-search-depth"></label>
+              <select id="sel-search-depth" class="lite-select">
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3" selected>3</option>
+                <option value="4">4</option>
+                <option value="5">5</option>
+                <option value="6">6</option>
+                <option value="7">7</option>
+                <option value="8">8</option>
+                <option value="9">9</option>
+                <option value="10">10</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="lite-depth-row">
+            <input
+              type="range"
+              id="rng-search-depth"
+              class="lite-range"
+              min="1"
+              max="10"
+              step="1"
+              value="3"
+              aria-label="Alpha-Beta search depth"
+            />
+            <span class="lite-meta-line lite-depth-scale">1 · 3 · 10</span>
+          </div>
+          <p id="depth-high-hint" class="lite-depth-hint lite-hidden"></p>
+
+          <div style="margin-top: 16px">
+            <h2 class="lite-section-title" id="lbl-viewer-title"></h2>
+            <div class="lite-viewer-bar">
+              <button type="button" class="lite-btn" id="btn-view-start">|<</button>
+              <button type="button" class="lite-btn" id="btn-view-prev">&lt;</button>
+              <button type="button" class="lite-btn" id="btn-view-next">&gt;</button>
+              <button type="button" class="lite-btn" id="btn-view-end">&gt;|</button>
+              <span class="lite-meta-line" id="viewer-ply-counter"></span>
+            </div>
+            <div id="moves-list" class="lite-moves-list"></div>
+          </div>
+
+          <div class="lite-suggest-box">
+            <div class="lite-inline-row" style="justify-content: space-between; flex-wrap: wrap">
+              <button type="button" class="lite-btn lite-btn-accent" id="btn-suggest"></button>
+              <span class="lite-meta-line" id="compute-status-line"></span>
+            </div>
+            <div id="suggest-output"></div>
+
+            <div class="lite-cuda-config">
+              <label class="lite-checkbox-label">
+                <input type="checkbox" id="chk-cuda-bridge" />
+                <span id="lbl-cuda-bridge"></span>
+              </label>
+              <div class="lite-inline-row lite-hidden" id="cuda-endpoint-row">
+                <input
+                  type="text"
+                  id="inp-cuda-endpoint"
+                  class="lite-input"
+                  value="http://127.0.0.1:8787"
+                />
+                <button type="button" class="lite-btn" id="btn-cuda-probe"></button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 2: ARCHIVE (CTL-PGN & PDTL) -->
+        <div id="panel-archive" class="lite-card lite-hidden">
+          <h2 class="lite-section-title" id="lbl-archive-title"></h2>
+
+          <div class="lite-actions-row" style="margin-top: 0; margin-bottom: 12px">
+            <label class="lite-btn" style="display: inline-flex; align-items: center; cursor: pointer">
+              <span id="lbl-open-file"></span>
+              <input
+                type="file"
+                id="inp-archive-file"
+                accept=".txt,.ctl-pgn,.pgn,.json"
+                style="display: none"
+              />
+            </label>
+            <button type="button" class="lite-btn lite-btn-accent" id="btn-download-pgn"></button>
+            <button type="button" class="lite-btn" id="btn-copy-pgn"></button>
+            <button type="button" class="lite-btn" id="btn-copy-pdtl"></button>
+          </div>
+
+          <div class="lite-field">
+            <label for="txt-archive-input" id="lbl-paste-archive"></label>
+            <textarea id="txt-archive-input" class="lite-textarea" spellcheck="false"></textarea>
+          </div>
+
+          <div class="lite-actions-row">
+            <button type="button" class="lite-primary-btn" id="btn-load-archive-text"></button>
+          </div>
+
+          <div class="lite-field" style="margin-top: 14px">
+            <label for="txt-current-pdtl" id="lbl-current-pdtl"></label>
+            <input type="text" id="txt-current-pdtl" class="lite-input" readonly />
+          </div>
+        </div>
+
+        <!-- TAB 3: SERVERLESS WEBRTC P2P -->
+        <div id="panel-p2p" class="lite-card lite-hidden">
+          <h2 class="lite-section-title" id="lbl-p2p-title"></h2>
+          <p class="lite-notice" style="margin-top: 0; margin-bottom: 12px" id="lbl-p2p-intro"></p>
+          <div class="lite-meta-line" id="p2p-status-line" style="margin-bottom: 12px"></div>
+
+          <div class="lite-inline-row" style="margin-bottom: 10px; flex-wrap: wrap">
+            <div class="lite-field" style="flex: 1; min-width: 120px">
+              <label for="sel-host-color" id="lbl-host-color"></label>
+              <select id="sel-host-color" class="lite-select">
+                <option value="w"></option>
+                <option value="b"></option>
+              </select>
+            </div>
+            <button type="button" class="lite-primary-btn" id="btn-p2p-offer" style="align-self: flex-end"></button>
+            <button type="button" class="lite-btn lite-btn-danger lite-hidden" id="btn-p2p-disconnect" style="align-self: flex-end"></button>
+          </div>
+
+          <div class="lite-field" style="margin-bottom: 10px">
+            <div class="lite-inline-row" style="justify-content: space-between">
+              <label for="txt-p2p-offer" id="lbl-p2p-offer"></label>
+              <button type="button" class="lite-btn" id="btn-copy-offer" style="min-height: 28px; padding: 3px 9px; font-size: 12px"></button>
+            </div>
+            <textarea id="txt-p2p-offer" class="lite-textarea" spellcheck="false"></textarea>
+          </div>
+
+          <div class="lite-actions-row" style="margin-top: 0; margin-bottom: 12px">
+            <button type="button" class="lite-btn lite-btn-accent" id="btn-p2p-answer"></button>
+          </div>
+
+          <div class="lite-field" style="margin-bottom: 10px">
+            <div class="lite-inline-row" style="justify-content: space-between">
+              <label for="txt-p2p-answer" id="lbl-p2p-answer"></label>
+              <button type="button" class="lite-btn" id="btn-copy-answer" style="min-height: 28px; padding: 3px 9px; font-size: 12px"></button>
+            </div>
+            <textarea id="txt-p2p-answer" class="lite-textarea" spellcheck="false"></textarea>
+          </div>
+
+          <div class="lite-actions-row" style="margin-top: 0">
+            <button type="button" class="lite-primary-btn" id="btn-p2p-finish"></button>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- Promotion Dialog -->
+    <div id="promo-modal" class="lite-modal-backdrop lite-hidden" role="dialog" aria-modal="true">
+      <div class="lite-modal">
+        <h3 class="lite-section-title" id="promo-title"></h3>
+        <div id="promo-options" class="lite-promo-grid"></div>
+        <button type="button" class="lite-btn" id="btn-promo-cancel"></button>
+      </div>
+    </div>
+
+    <script src="./cescacs-lite.js"></script>
+  </body>
+</html>

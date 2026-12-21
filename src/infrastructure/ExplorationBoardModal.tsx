@@ -122,12 +122,36 @@ export const ExplorationBoardModal: React.FC<ExplorationBoardModalProps> = ({
   const analysisSeqRef = useRef(0);
   const pendingEvalTimerRef = useRef<number | null>(null);
   const analysisCacheRef = useRef<Map<string, ExplorationAnalysis>>(new Map());
+  const staticEvalCacheRef = useRef<Map<string, number>>(new Map());
   const allHexes = useMemo(() => generateCescacsBoard(), []);
 
   const currentNode = activeLine[cursorPly] ?? activeLine[0];
+  const prevNode = cursorPly > 0 ? activeLine[cursorPly - 1] ?? null : null;
   const currentState = currentNode.state;
   const currentPositionKey = useMemo(() => serializePdtl(currentState), [currentState]);
   const currentPly = cursorPly;
+
+  const boardEvaluation = useMemo(() => {
+    const evalCached = (st: GameState, knownKey?: string): number => {
+      const k = knownKey ?? serializePdtl(st);
+      const hit = staticEvalCacheRef.current.get(k);
+      if (hit !== undefined) return hit;
+      const val = boardController.evaluateBoardStateSync(st);
+      staticEvalCacheRef.current.set(k, val);
+      return val;
+    };
+    const whiteCp = evalCached(currentState, currentPositionKey);
+    const blackCp = -whiteCp;
+    const lastMoveColor = currentState.lastMove?.piece.color ?? null;
+    const prevWhiteCp = prevNode ? evalCached(prevNode.state) : null;
+    const hasPrev = prevWhiteCp !== null && lastMoveColor !== null;
+    return {
+      whiteCp,
+      blackCp,
+      whiteDeltaCp: hasPrev && lastMoveColor === 'w' ? whiteCp - prevWhiteCp : null,
+      blackDeltaCp: hasPrev && lastMoveColor === 'b' ? blackCp - -prevWhiteCp : null,
+    };
+  }, [boardController, currentPositionKey, currentState, prevNode]);
   const maxDepthPly = parseDepthLimit(depthLimitOption);
   const exploredDepth = isGameMode ? (isBranched ? Math.max(0, currentPly - branchPly) : 0) : currentPly;
   const isAtDepthCap = maxDepthPly !== null && exploredDepth >= maxDepthPly;
@@ -723,6 +747,62 @@ export const ExplorationBoardModal: React.FC<ExplorationBoardModalProps> = ({
                   </span>
                 </>
               )}
+            </div>
+            <div
+              className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 mt-1 font-mono tabular-nums"
+              aria-label="Current board evaluation"
+            >
+              <span>Eval</span>
+              <span aria-hidden="true">·</span>
+              <span>
+                White{' '}
+                <span className="text-slate-600">
+                  {boardEvaluation.whiteCp > 0 ? `+${boardEvaluation.whiteCp}` : boardEvaluation.whiteCp}{' '}
+                  cp
+                </span>
+                {boardEvaluation.whiteDeltaCp !== null && (
+                  <span
+                    className={
+                      boardEvaluation.whiteDeltaCp > 0
+                        ? 'ml-1 text-emerald-700/80'
+                        : boardEvaluation.whiteDeltaCp < 0
+                          ? 'ml-1 text-rose-700/80'
+                          : 'ml-1 text-slate-400'
+                    }
+                  >
+                    (Δ
+                    {boardEvaluation.whiteDeltaCp > 0
+                      ? `+${boardEvaluation.whiteDeltaCp}`
+                      : boardEvaluation.whiteDeltaCp}
+                    )
+                  </span>
+                )}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Black{' '}
+                <span className="text-slate-600">
+                  {boardEvaluation.blackCp > 0 ? `+${boardEvaluation.blackCp}` : boardEvaluation.blackCp}{' '}
+                  cp
+                </span>
+                {boardEvaluation.blackDeltaCp !== null && (
+                  <span
+                    className={
+                      boardEvaluation.blackDeltaCp > 0
+                        ? 'ml-1 text-emerald-700/80'
+                        : boardEvaluation.blackDeltaCp < 0
+                          ? 'ml-1 text-rose-700/80'
+                          : 'ml-1 text-slate-400'
+                    }
+                  >
+                    (Δ
+                    {boardEvaluation.blackDeltaCp > 0
+                      ? `+${boardEvaluation.blackDeltaCp}`
+                      : boardEvaluation.blackDeltaCp}
+                    )
+                  </span>
+                )}
+              </span>
             </div>
           </div>
 
