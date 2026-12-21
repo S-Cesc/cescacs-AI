@@ -1,0 +1,38 @@
+[Variant "C'escacs"]
+[Id "Cescacs-X01-V-ca"]
+[Annotator "Cescacs"]
+[Lang "ca"]
+[Title "Mat del boig"]
+1. H6-H12 ?!, I23-I19 ?!
+{ @W: curiós peó per obrir }
+{ @B: li segueix el joc }
+2. JF6-C15 ?!, GH26-Z11 ?!
+{ @W: ~J per a cobrir línia 15 però descuida defensa del ~K }
+{ @B: el moviment prematur de ~g a ~Z11 és molt poc ortodox }
+3. L5-L7, NG25-L17 ?!
+{ @B: Moviment inicial de ~n també al flanc }
+4. EH4-H8 ??, GZ11-L5
+{ @W: Retirar ~EH4 deixa ~K desatès }
+(4. GD2-F6
+.{ @W evitaria ~gL5-H6+^ }
+)
+5. I5-I9 ??, NL17-G9
+{ @W: Ha ignorat les amenaces }
+{ @B: Posiciona ~n }
+(5. GD2-F6
+.{ @W encara està a temps d'evitar ~gL5-H6+^ }
+) (5. K4-K10 ??, GL5-H6+^
+.{ @W: Desplaçant P amenaça ~gL5 amb ~RI3 }
+.{ @B: L'escac sense reforç no prosperarà, però guanyarà ~RI3 }
+.6. KG1-H4, GH6×RI3 .(6. …, GH6-K12) .7. KH4×GI3) 6. K4-K10 ??, GL5-H6#
+{ @W: Última oportunitat de reacció desperdiciada }
+(6. GD2-F6
+.{ @W encara estava a temps d'evitar ~gL5-H6+^ }
+) (
+6. RI3-I7
+.{ @W una altra alternativa per a evitar ~gL5-H6+^ }
+)
+0-3
+
+{ @W Ha de descuidar ~JF6 i ~EH4 }
+{ @B Ataca ~K a salt de cavall amb ~g i ~n }
