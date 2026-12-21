@@ -1,3 +1,7 @@
+[Variant "C'escacs"]
+[Id "Cescacs-X010-ca"]
+[Annotator "Cescacs"]
+[Title "Exemple-1"]
 1. E7-E13, E21-E15
 2. H6-H12, I23-I17
 3. JF6-H6, NG25-C17

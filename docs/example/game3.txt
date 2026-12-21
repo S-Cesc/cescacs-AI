@@ -1,0 +1,20 @@
+[Variant "C'escacs"]
+[Event "CG"]
+[Site "Barcelona, Catalunya ESP"]
+[Date "2021-06-04"]
+[Round "‐"]
+[White "Mestre, Rut"]
+[Black "Sasal, Cesc"]
+[Result "*"]
+[Annotator "Cescacs"]
+[Annotator "Sasal, Cesc"]
+[Lang "ca"]
+
+{ Introducció a C'escacs }
+1. E7‐E13, E21‐E15
+2. EE5-E11, G21‐G15
+{ @W: ~E defensa ~PE13 }
+{ @B: obre columna G }
+3. G7-E13: *
+
+{ inacabada }
