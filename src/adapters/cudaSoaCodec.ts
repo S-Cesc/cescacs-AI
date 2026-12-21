@@ -4,7 +4,7 @@ import { extractPositionHeuristicFeatures } from '../core/heuristicFeatures';
 import { generateCescacsBoard, hexToCtl } from '../core/hexCoords';
 
 export const CESC_PACKET_MAGIC = 0x43534543; // "CESC"
-export const CESC_PACKET_VERSION = 3;
+export const CESC_PACKET_VERSION = 4;
 export const CESC_HEADER_BYTES = 32;
 export const CESC_WEIGHTS_BYTES = 80;
 export const CESC_NUM_HEXES = 169;
@@ -55,7 +55,7 @@ export function encodeSoABatch(
     CESC_HEADER_BYTES +
     CESC_WEIGHTS_BYTES +
     turnsBytes +
-    9 * i16Bytes +
+    10 * i16Bytes +
     planesBytes;
 
   const buffer = new ArrayBuffer(totalBytes);
@@ -88,9 +88,9 @@ export function encodeSoABatch(
   view.setInt32(wOffset + 28, weights.openingDisciplineWeight, true);
   view.setInt32(wOffset + 32, weights.endgamePawnWeight, true);
   view.setInt32(wOffset + 36, weights.threatPenaltyWeight, true);
-  view.setInt32(wOffset + 40, 0, true); // reserved
+  view.setInt32(wOffset + 40, weights.kingSafetyRightsWeight, true);
 
-  // 3. Structure-of-Arrays (SoA) per-board turns, 9 int16 phase/tactical channels, and 169 hex planes
+  // 3. Structure-of-Arrays (SoA) per-board turns, 10 int16 phase/tactical channels, and 169 hex planes
   const turnsOffset = CESC_HEADER_BYTES + CESC_WEIGHTS_BYTES;
   const centerPhaseOffset = turnsOffset + turnsBytes;
   const mobilityOffset = centerPhaseOffset + i16Bytes;
@@ -101,7 +101,8 @@ export function encodeSoABatch(
   const openingDisciplineOffset = troopStructureOffset + i16Bytes;
   const endgamePawnOffset = openingDisciplineOffset + i16Bytes;
   const threatPenaltyOffset = endgamePawnOffset + i16Bytes;
-  const planesOffset = threatPenaltyOffset + i16Bytes;
+  const kingSafetyRightsOffset = threatPenaltyOffset + i16Bytes;
+  const planesOffset = kingSafetyRightsOffset + i16Bytes;
 
   const clampInt16 = (v: number) => Math.max(-32768, Math.min(32767, Math.trunc(v)));
 
@@ -120,6 +121,11 @@ export function encodeSoABatch(
       view.setInt16(openingDisciplineOffset + b * 2, clampInt16(features.openingDisciplineDiff), true);
       view.setInt16(endgamePawnOffset + b * 2, clampInt16(features.endgamePawnDiff), true);
       view.setInt16(threatPenaltyOffset + b * 2, clampInt16(features.threatPenaltyDiff), true);
+      view.setInt16(
+        kingSafetyRightsOffset + b * 2,
+        clampInt16(features.kingSafetyRightsDiff),
+        true
+      );
     } else {
       view.setInt16(centerPhaseOffset + b * 2, 100, true);
     }

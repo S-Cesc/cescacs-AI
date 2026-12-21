@@ -4,6 +4,7 @@ import {
   Copy,
   Download,
   Flag,
+  Handshake,
   Loader2,
   Lock,
   Mail,
@@ -110,6 +111,7 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
   const [showCoords, setShowCoords] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [confirmingResign, setConfirmingResign] = useState(false);
+  const [confirmingDraw, setConfirmingDraw] = useState(false);
 
   // Visual Initial Position Editor state
   const [isEditingPosition, setIsEditingPosition] = useState(false);
@@ -130,6 +132,20 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
 
   const isGuestConnected =
     viewModel.multiplayer.isRemoteConnected && viewModel.multiplayer.role === 'guest';
+  const isRemoteHumanMatch =
+    viewModel.gameMode === 'human-human' &&
+    viewModel.multiplayer.isRemoteConnected &&
+    viewModel.multiplayer.localColor !== null;
+  const hasIncomingDrawOffer =
+    isRemoteHumanMatch &&
+    viewModel.pendingDrawOfferBy !== null &&
+    viewModel.pendingDrawOfferBy !== viewModel.multiplayer.localColor;
+  const hasOutgoingDrawOffer =
+    isRemoteHumanMatch &&
+    viewModel.pendingDrawOfferBy !== null &&
+    viewModel.pendingDrawOfferBy === viewModel.multiplayer.localColor;
+  const isVsMachine =
+    viewModel.gameMode === 'human-machine' || viewModel.gameMode === 'machine-human';
 
   useEffect(() => {
     setPdtlText(viewModel.pdtlString);
@@ -150,8 +166,15 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
   useEffect(() => {
     if (viewModel.matchStatus === 'finished' || !viewModel.hasHuman) {
       setConfirmingResign(false);
+      setConfirmingDraw(false);
     }
   }, [viewModel.matchStatus, viewModel.hasHuman]);
+
+  useEffect(() => {
+    if (viewModel.pendingDrawOfferBy !== null) {
+      setConfirmingDraw(false);
+    }
+  }, [viewModel.pendingDrawOfferBy]);
 
   const hexSize = 18;
 
@@ -387,6 +410,81 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
                   </button>
                 )}
 
+                {hasIncomingDrawOffer ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => boardController.handleAcceptDrawOffer()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <Handshake className="w-3.5 h-3.5" />
+                      <span>Accept Draw (1-1)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => boardController.handleDeclineDrawOffer()}
+                      className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    >
+                      Decline
+                    </button>
+                  </div>
+                ) : hasOutgoingDrawOffer ? (
+                  <button
+                    type="button"
+                    disabled
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg opacity-80 whitespace-nowrap shrink-0"
+                  >
+                    <Handshake className="w-3.5 h-3.5" />
+                    <span>Draw Offered...</span>
+                  </button>
+                ) : isRemoteHumanMatch || isVsMachine ? (
+                  <button
+                    type="button"
+                    disabled={viewModel.isComputing}
+                    onClick={() => {
+                      setConfirmingResign(false);
+                      void boardController.handleOfferOrAgreeDraw();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 disabled:opacity-45 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Handshake className="w-3.5 h-3.5" />
+                    <span>Offer Draw</span>
+                  </button>
+                ) : confirmingDraw ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmingDraw(false);
+                        void boardController.handleOfferOrAgreeDraw();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-amber-700 hover:bg-amber-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <Handshake className="w-3.5 h-3.5" />
+                      <span>Confirm Draw (1-1)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingDraw(false)}
+                      className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmingResign(false);
+                      setConfirmingDraw(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Handshake className="w-3.5 h-3.5" />
+                    <span>Agree Draw</span>
+                  </button>
+                )}
+
                 {confirmingResign ? (
                   <div className="flex items-center gap-1.5">
                     <button
@@ -411,7 +509,10 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setConfirmingResign(true)}
+                    onClick={() => {
+                      setConfirmingDraw(false);
+                      setConfirmingResign(true);
+                    }}
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
                   >
                     <Flag className="w-3.5 h-3.5" />
@@ -1135,6 +1236,14 @@ export const HexBoardUI: React.FC<HexBoardUIProps> = ({
                       </span>
                     </div>
                     <div>Subsequent moves: {viewModel.moveLog.length}</div>
+                    <div>
+                      Status:{' '}
+                      <span className="text-slate-900">
+                        {viewModel.matchStatus === 'finished'
+                          ? `Finished (${viewModel.gameOutcome?.label ?? 'Game over'})`
+                          : 'In progress (*)'}
+                      </span>
+                    </div>
                   </div>
                   <div className="grid grid-cols-3 gap-2">
                     <button

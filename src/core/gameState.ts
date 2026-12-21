@@ -56,6 +56,43 @@ export interface GameState {
   readonly lastMove?: Move;
 }
 
+export type GameOutcomeReason =
+  | 'checkmate'
+  | 'stalemate'
+  | 'insufficient-material'
+  | 'threefold-repetition'
+  | 'fivefold-repetition'
+  | 'fifty-move'
+  | 'seventy-five-move'
+  | 'agreed-draw'
+  | 'resignation';
+
+export interface GameOutcome {
+  readonly reason: GameOutcomeReason;
+  readonly winner: PieceColor | 'draw';
+  readonly label: string;
+}
+
+export type GameArchiveStatus = 'in-progress' | 'finished';
+
+/**
+ * Official C'escacs match score:
+ * - '3-0' / '0-3': Checkmate or resignation
+ * - '2-1' / '1-2': Stalemate (advantage to the stalemating side)
+ * - '1-1': Draw (agreed draw, insufficient material, repetition, or move-limit rule)
+ * - '*': Game still in progress
+ */
+export type OfficialCescacsResult = '3-0' | '0-3' | '2-1' | '1-2' | '1-1' | '*';
+
+export function formatOfficialCescacsResult(outcome: GameOutcome | null): OfficialCescacsResult {
+  if (!outcome) return '*';
+  if (outcome.winner === 'draw') return '1-1';
+  if (outcome.reason === 'stalemate') {
+    return outcome.winner === 'w' ? '2-1' : '1-2';
+  }
+  return outcome.winner === 'w' ? '3-0' : '0-3';
+}
+
 export function opponentOf(color: PieceColor): PieceColor {
   return color === 'w' ? 'b' : 'w';
 }

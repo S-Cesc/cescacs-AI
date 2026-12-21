@@ -1,4 +1,5 @@
 import {
+  DrawOfferAction,
   GameOutcome,
   INetworkTransport,
   MatchStatus,
@@ -62,6 +63,10 @@ export abstract class BaseNetworkTransport implements INetworkTransport {
     this.dispatchOutgoing(this.buildDto('MATCH_STATE', JSON.stringify({ status, outcome })));
   }
 
+  public sendDrawOffer(action: DrawOfferAction, fromColor: PieceColor): void {
+    this.dispatchOutgoing(this.buildDto('DRAW_OFFER', JSON.stringify({ action, fromColor })));
+  }
+
   protected buildDto(type: NetworkMessageType, payload: string): NetworkMessageDTO {
     return {
       senderId: this.senderId,
@@ -80,7 +85,8 @@ export abstract class BaseNetworkTransport implements INetworkTransport {
       msg.type === 'PDTL_RESET' ||
       msg.type === 'GAME_SYNC' ||
       msg.type === 'ROLE_ASSIGN' ||
-      msg.type === 'MATCH_STATE';
+      msg.type === 'MATCH_STATE' ||
+      msg.type === 'DRAW_OFFER';
     if (
       typeof msg.senderId !== 'string' ||
       typeof msg.sequence !== 'number' ||

@@ -1135,29 +1135,27 @@ I have added both Usual-search-optimizations.md (at the repository root, noting 
 
 ---
 
-<mark>Now I want to make some changes in the UI. The main interface will allow to choose four options (human-human, human-machine, machine-human and machine-machine). The "explore board" option will be available on the three different options with human participation. "Evaluate moves" won't be visible in the main board interface, but there will be a signal while computer is computing next move and the board interface remains locked. The diffent options to enter moves (the play tab) will only be visible when human takes part in the game. The multiplayer network will be only visible on human-human games, and guest connected should be identified as white or else as black, remaining the other inputs for the remaining player color, except for "Communicate Move by Email", an alternate way for human-human second player move inputs. Game must be finished or paused before loading a new one; there will be a "pause" button and a "resign" button available when human takes part. The pause button will change into a "resume" button when the game is paused. A move from the human playing white will be used as "authomatic resume", and only the game in paused state can be saved, or load a new game. Also save the moves as an opening for the book will only be allowed in a paused game.
-
-Please, explain me the plan for the changes in the UI accordly, ask me any question, but do not apply any changes before everything gets confirmed</mark>
+<mark>Now I want to make some changes in the UI. The main interface will allow to choose four options (human-human, human-machine, machine-human and machine-machine). The "explore board" option will be available on the three different options with human participation. "Evaluate moves" won't be visible in the main board interface, but there will be a signal while computer is computing next move and the board interface remains locked. The diffent options to enter moves (the play tab) will only be visible when human takes part in the game. The multiplayer network will be only visible on human-human games, and guest connected should be identified as white or else as black, remaining the other inputs for the remaining player color, except for "Communicate Move by Email", an alternate way for human-human second player move inputs. Game must be finished or paused before loading a new one; there will be a "pause" button and a "resign" button available when human takes part. The pause button will change into a "resume" button when the game is paused. A move from the human playing white will be used as "authomatic resume", and only the game in paused state can be saved, or load a new game. Also save the moves as an opening for the book will only be allowed in a paused game. Please, explain me the plan for the changes in the UI accordly, ask me any question, but do not apply any changes before everything gets confirmed</mark>
 
 Es van plantejar 5 preguntes de clarificació (Planning Mode) sobre: (1) estats que permeten desar i carregar partides, (2) control de les partides machine-machine, (3) assignació de colors White/Black en xarxa human-human, (4) regles de canvi entre els 4 modes durant una partida i (5) quin jugador humà dispara la represa automàtica en pausa. No es va aplicar cap canvi al codi abans de la confirmació.
 
 ---
 
-<mark>Clarifying answers:
-- Q: Which game states should allow saving the current game and loading a new game? → A: Both save and load when paused or finished
-- Q: In machine-machine mode, how should the user control the match? → A: Start/Stop button with short delay between moves
-- Q: In human-human network games, how should White and Black be assigned? → A: Host picks own color; guest gets the other
-- Q: What should happen if the user switches between the four modes during an active game? → A: Allow switching only when paused or finished
-- Q: When a game is paused, which human move should trigger automatic resume? → A: A move by whichever human player is to move</mark>
+<mark>Clarifying answers:</mark>
+<mark>- Q: Which game states should allow saving the current game and loading a new game? → A: Both save and load when paused or finished</mark>
+<mark>- Q: In machine-machine mode, how should the user control the match? → A: Start/Stop button with short delay between moves</mark>
+<mark>- Q: In human-human network games, how should White and Black be assigned? → A: Host picks own color; guest gets the other</mark>
+<mark>- Q: What should happen if the user switches between the four modes during an active game? → A: Allow switching only when paused or finished</mark>
+<mark>- Q: When a game is paused, which human move should trigger automatic resume? → A: A move by whichever human player is to move</mark>
 
 Es va generar el pla d'implementació detallat a l'artifact [implementation_plan.md](../.aistudio/artifacts/brain/183a6586-adbf-4525-9ff2-cb0a341fa00c/implementation_plan.md) per a revisió abans d'iniciar els canvis.
 
 ---
 
-<mark>Comments on artifact implementation_plan.md:
+Comments on artifact implementation_plan.md:
 - Selection "remote P2P two-player": "The UI must also be able to run in guest mode, communicating moves by network"
 - Selection "remote peer": "It seems there are no specification about the program acting as remote peer"
-There is no reference to the program being used as guest. The remote peer shoud be an other instance of the program. Some additional explanations wold be needed to build light weigth instances of the program, but let me delay such instructions.</mark>
+There is no reference to the program being used as guest. The remote peer shoud be an other instance of the program. Some additional explanations wold be needed to build light weigth instances of the program, but let me delay such instructions.
 
 Es va revisar el pla d'implementació ([implementation_plan.md](../.aistudio/artifacts/brain/183a6586-adbf-4525-9ff2-cb0a341fa00c/implementation_plan.md)) per incorporar explícitament el mode **Guest** simètric (dues instàncies d'aquest mateix programa comunicant-se per xarxa mitjançant `ROLE_ASSIGN`, `GAME_SYNC`, `MATCH_STATE`, `MOVE` i `PDTL_RESET`, amb bloqueig de configuració local al Guest fins a la desconnexió i deixant aparcada per més endavant l'especificació d'instàncies lleugeres).
 
@@ -1184,3 +1182,50 @@ Es van explicar les causes dels bucles deterministes en partides `machine-machin
 <mark>Si us plau, implementa les regles oficials de repetició i límit de jugades. Detecta la repetició dins la cerca, anant amb compte amb la TT.</mark>
 
 S'han implementat les regles oficials de taules de C'escacs (`src/core/drawRules.ts`, `src/application/useCases.ts`) —repetició triple (reclamable) i quíntuple (automàtica), i regla de 50 jugades (`halfmoveClock >= 100`) i 75 jugades (`halfmoveClock >= 150`) sense moviments de peó ni captures, sempre amb prioritat del mat i l'ofegat `2-1`— i s'ha integrat la detecció dins la cerca alfa-beta (`src/application/alphaBetaSearch.ts`): comprovació de repetició (doble dins el camí de cerca o triple acumulada amb l'historial) i de `halfmoveClock >= 100` abans de consultar la TT, propagació de `hasPathDependency` perquè les puntuacions dependents del camí o del rellotge no contaminin la TT ni validin talls de moviment nul (NMP).
+
+---
+
+<mark>Verifica que el salt de rei només la pot realitzar una vegada cada jugador al llarg d'una partida.</mark>
+Gemini 4 Neon Ran for 1min 46s
+
+S'ha verificat mitjançant la revisió del motor de regles (`src/core/ruleEngine.ts`) i una bateria de proves automatitzades (`tsx`) que cada jugador només pot realitzar el salt del Rei una única vegada al llarg de tota la partida: el moviment exigeix que el Rei estigui a la seva casella inicial (`G1` / `G27`) i conservi el flag `K`/`k` a `castlingStatus`, el qual s'elimina de manera irreversible en qualsevol moviment del Rei (salt del Rei, pas normal o enroc) i no es recupera mai encara que el Rei torni a `G1`/`G27`, mantenint-se intacte quan només es mouen torres i en serialitzar/parsejar PDTL.
+
+---
+
+<mark>Afegeix un heurístic que penalitza el moviment del rei perquè perd els moviments especials, però aquest heurístic no ha d'impedir al rei fer una captura o fer un enroc, sempre que la posició final sigui estratégicament favorable. Un enroc mou fins a tres peces, i per ser favorable ha de tenir millor posició del rei i de les torres afectades. Anàlogament, un salt del rei serà favorable quan la posició final del rei sigui més convenient. Si el salt del rei fa una captura, sempre serà un benefici afegit, però el rei és la peça a protegir, i perdre moviments el debilita.</mark>
+Gemini 4 Neon
+Ran for ~8min 15s (2026-12-21 02:12:42–02:20:55 -08:00, més anàlisi prèvia)
+
+S'ha afegit un heurístic basat exclusivament en l'estat (compatible amb la *Transposition Table* i integrat tant a l'avaluador CPU com al protocol CUDA SoA v4) que penalitza la pèrdua dels moviments especials del Rei quan es mou innecessàriament, però calibrat perquè mai no impedeixi una captura segura ni un enroc o salt del Rei estratègicament favorables. El càlcul valora conjuntament el refugi del Rei, l'escut de peces pròpies i la pressió rival al seu anell, penalitza la debilitat d'un Rei encaixat un cop perduts els moviments especials, i premia la coordinació, connexió i activació segura de les Torres afectades en l'enroc (incloent-hi l'enroc doble). També s'ha actualitzat la disciplina d'obertura perquè les Torres enrocades dins la pròpia cort no es penalitzin, juntament amb la documentació d'heurístics i CUDA.
+
+---
+
+<mark>Sempre has d'afegir el prompt, així com la teva resposta i el temps d'execució en el fitxer "@/docs/prompt-sequence.md". Afegeix aquesta indicació en un fitxer d'instruccions (que podria ser agents.md). Ara, actualitza "@/docs/prompt-sequence.md" amb aquest i els dos anteriors prompts.</mark>
+Gemini 4 Neon
+Ran for ~30s (2026-12-21 02:21:54 -08:00)
+
+S'ha creat el fitxer `AGENTS.md` a l'arrel del repositori amb la instrucció obligatòria de registrar sempre cada prompt, la resposta corresponent i el temps d'execució a `docs/prompt-sequence.md`. També s'ha actualitzat `docs/prompt-sequence.md` afegint-hi els dos prompts anteriors (verificació del salt de rei únic per jugador i nou heurístic de drets especials i seguretat del Rei) juntament amb aquest mateix prompt i la seva resposta.
+
+---
+
+<mark>En el format JSON, les partides no deixen constància de la finalització. És important distingir les partides finalitzades de les que encara es troben en curs.</mark>
+Gemini 4 Neon
+Ran for ~2min 15s (2026-12-21 02:36:58–02:39:13 -08:00)
+
+S'ha ampliat el format JSON de partides (`cescacs-game-v1`) per registrar explícitament l'estat de finalització mitjançant els camps `status` (`"in-progress"` o `"finished"`), `result` (puntuació oficial de C'escacs: `"*"`, `"3-0"`, `"0-3"`, `"2-1"`, `"1-2"` o `"1-1"`) i `outcome` (`{ reason, winner, label }` o `null`). En recarregar un JSON finalitzat —inclòs un abandonament— el motor restaura directament l'estat acabat i el desenllaç registrat, mantenint compatibilitat total amb fitxers JSON antics i actualitzant la vista de desat i la documentació.
+
+---
+
+<mark>És interessant que hagis detallat el motiu de la finalització, perquè pot ser interessant en cas de final pactat o abandonament estudiar els possibles següents moviments de la partida.</mark>
+Gemini 4 Neon
+Ran for ~20s (2026-12-21 02:42:20–02:42:40 -08:00)
+
+Exactament: en carregar una partida finalitzada per abandonament, el tauler principal queda protegit en estat `finished`, però pots obrir directament **Explore Board** sobre aquella posició per analitzar-ne les continuacions possibles sense alterar l'arxiu de la partida. Si vols, també podem afegir el motiu explícit de **taules pactades** (`agreed-draw`, resultat `1-1`) tant al format JSON com als controls de partida (incloent-hi la sincronització per xarxa).
+
+---
+
+<mark>Si us plau, pren també en consideració el cas "agreed-draw"</mark>
+Gemini 4 Neon
+Ran for ~3min 50s (2026-12-21 02:44:11–02:48:00 -08:00)
+
+S'ha afegit el desenllaç de taules pactades (`agreed-draw`, resultat oficial `1-1`) tant al format JSON de partides (`cescacs-game-v1`) —conservant-lo en recarregar mentre **Explore Board** continua disponible per analitzar continuacions— com a la barra de controls de partida. En mode `human-human` local permet pactar taules amb confirmació en línia, en xarxa (Host/Guest) afegeix el protocol complet d'oferta, acceptació i rebuig (`DRAW_OFFER`), i contra la màquina el motor avalua la posició per acceptar o rebutjar l'oferta.

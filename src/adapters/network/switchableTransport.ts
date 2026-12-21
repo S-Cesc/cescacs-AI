@@ -1,4 +1,5 @@
 import {
+  DrawOfferAction,
   GameOutcome,
   INetworkTransport,
   MatchStatus,
@@ -84,6 +85,10 @@ export class SwitchableNetworkTransport implements INetworkTransport {
 
   public sendMatchState(status: MatchStatus, outcome: GameOutcome | null): void {
     this.active.sendMatchState(status, outcome);
+  }
+
+  public sendDrawOffer(action: DrawOfferAction, fromColor: PieceColor): void {
+    this.active.sendDrawOffer(action, fromColor);
   }
 
   public subscribe(listener: (msg: NetworkMessageDTO) => void): () => void {

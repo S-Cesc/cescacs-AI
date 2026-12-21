@@ -35,6 +35,18 @@ export class BoardController {
     this.coordinator.resignGame(color);
   }
 
+  public handleOfferOrAgreeDraw(): Promise<void> {
+    return this.coordinator.offerOrAgreeDraw();
+  }
+
+  public handleAcceptDrawOffer(): void {
+    this.coordinator.acceptDrawOffer();
+  }
+
+  public handleDeclineDrawOffer(): void {
+    this.coordinator.declineDrawOffer();
+  }
+
   public handleNewGame(): void {
     this.coordinator.newGame();
   }

@@ -40,6 +40,15 @@ import {
 
 const MACHINE_MOVE_DELAY_MS = 750;
 const ENGINE_START_YIELD_MS = 60;
+const ENGINE_DRAW_ACCEPT_MAX_SCORE_CP = 35;
+
+function buildAgreedDrawOutcome(): GameOutcome {
+  return {
+    reason: 'agreed-draw',
+    winner: 'draw',
+    label: 'Draw by agreement (1-1)',
+  };
+}
 
 function oppositeColor(color: PieceColor): PieceColor {
   return color === 'w' ? 'b' : 'w';
@@ -96,6 +105,7 @@ export class GameCoordinator {
   private gameMode: GameMode = 'human-human';
   private matchStatus: MatchStatus = 'paused';
   private gameOutcome: GameOutcome | null = null;
+  private pendingDrawOfferBy: PieceColor | null = null;
   private isComputing = false;
   private searchToken = 0;
   private engineTimerId: number | null = null;
@@ -302,10 +312,12 @@ export class GameCoordinator {
 
   private handleTransportDisconnected(): void {
     const hadActiveRole = this.activeNetworkRole !== 'none';
+    const hadPendingDraw = this.pendingDrawOfferBy !== null;
     this.activeNetworkRole = 'none';
     this.pendingNetworkRole = 'none';
     this.assignedHostColor = null;
-    if (hadActiveRole) {
+    this.pendingDrawOfferBy = null;
+    if (hadActiveRole || hadPendingDraw) {
       this.statusMessage = 'Remote peer disconnected. Continuing in standalone local mode.';
       this.errorMessage = null;
       this.publish();
@@ -360,6 +372,7 @@ export class GameCoordinator {
 
     this.cancelScheduledEngine();
     this.gameMode = nextMode;
+    this.pendingDrawOfferBy = null;
     this.selectedHex = null;
     this.legalMovesForSelection = [];
     this.pendingPromotion = null;
@@ -430,6 +443,7 @@ export class GameCoordinator {
     };
 
     this.cancelScheduledEngine();
+    this.pendingDrawOfferBy = null;
     this.matchStatus = 'finished';
     this.gameOutcome = outcome;
     this.selectedHex = null;
@@ -442,6 +456,99 @@ export class GameCoordinator {
       this.network.sendMatchState('finished', outcome);
     }
     this.publish();
+  }
+
+  private finishWithAgreedDraw(broadcast: boolean): void {
+    const outcome = buildAgreedDrawOutcome();
+    this.cancelScheduledEngine();
+    this.pendingDrawOfferBy = null;
+    this.matchStatus = 'finished';
+    this.gameOutcome = outcome;
+    this.selectedHex = null;
+    this.legalMovesForSelection = [];
+    this.pendingPromotion = null;
+    this.errorMessage = null;
+    this.statusMessage = outcome.label;
+
+    if (broadcast && this.isRemoteConnected && this.gameMode === 'human-human') {
+      this.network.sendMatchState('finished', outcome);
+    }
+    this.publish();
+  }
+
+  public async offerOrAgreeDraw(): Promise<void> {
+    if (!this.hasHuman() || this.matchStatus === 'finished' || this.isComputing) return;
+
+    if (this.gameMode === 'human-human') {
+      const localColor = this.getLocalMultiplayerColor();
+      if (this.isRemoteConnected && localColor !== null) {
+        if (this.pendingDrawOfferBy !== null && this.pendingDrawOfferBy !== localColor) {
+          this.acceptDrawOffer();
+          return;
+        }
+        if (this.pendingDrawOfferBy === localColor) {
+          this.statusMessage = 'Draw offer already sent. Waiting for opponent response...';
+          this.publish();
+          return;
+        }
+        this.pendingDrawOfferBy = localColor;
+        this.errorMessage = null;
+        this.statusMessage = `${colorLabel(localColor)} offered a draw. Waiting for opponent response...`;
+        this.network.sendDrawOffer('offer', localColor);
+        this.publish();
+        return;
+      }
+
+      this.finishWithAgreedDraw(false);
+      return;
+    }
+
+    // Human vs Machine / Machine vs Human: engine evaluates from its own POV
+    const engineColor: PieceColor = this.gameMode === 'human-machine' ? 'b' : 'w';
+    const tokenBeforeEval = this.searchToken;
+    const whiteRelativeScore = this.evaluator.evaluateSingleSync
+      ? this.evaluator.evaluateSingleSync(this.state)
+      : ((await this.evaluator.evaluateBatch([this.state]))[0] ?? 0);
+
+    if (tokenBeforeEval !== this.searchToken || !this.hasHuman()) return;
+
+    const engineScoreCp = engineColor === 'w' ? whiteRelativeScore : -whiteRelativeScore;
+    if (engineScoreCp <= ENGINE_DRAW_ACCEPT_MAX_SCORE_CP) {
+      this.finishWithAgreedDraw(false);
+    } else {
+      this.errorMessage = null;
+      this.statusMessage = `Computer (${colorLabel(engineColor)}) declined the draw offer.`;
+      this.publish();
+    }
+  }
+
+  public acceptDrawOffer(): void {
+    if (!this.hasHuman() || this.matchStatus === 'finished') return;
+    const localColor = this.getLocalMultiplayerColor();
+    if (this.isRemoteConnected && this.gameMode === 'human-human' && localColor !== null) {
+      if (this.pendingDrawOfferBy === null || this.pendingDrawOfferBy === localColor) return;
+      this.network.sendDrawOffer('accept', localColor);
+      this.finishWithAgreedDraw(true);
+      return;
+    }
+    if (this.gameMode === 'human-human') {
+      this.finishWithAgreedDraw(false);
+    }
+  }
+
+  public declineDrawOffer(): void {
+    if (!this.hasHuman() || this.matchStatus === 'finished' || this.pendingDrawOfferBy === null) {
+      return;
+    }
+    const localColor = this.getLocalMultiplayerColor();
+    if (this.isRemoteConnected && this.gameMode === 'human-human' && localColor !== null) {
+      if (this.pendingDrawOfferBy === localColor) return;
+      this.pendingDrawOfferBy = null;
+      this.network.sendDrawOffer('decline', localColor);
+      this.errorMessage = null;
+      this.statusMessage = `${colorLabel(localColor)} declined the draw offer.`;
+      this.publish();
+    }
   }
 
   public newGame(): void {
@@ -460,6 +567,7 @@ export class GameCoordinator {
     this.selectedHex = null;
     this.legalMovesForSelection = [];
     this.pendingPromotion = null;
+    this.pendingDrawOfferBy = null;
     this.candidateMoves = [];
     this.transpositionTable.clear();
     this.historyTable.clear();
@@ -532,6 +640,9 @@ export class GameCoordinator {
           this.cancelScheduledEngine();
           this.matchStatus = data.status;
           this.gameOutcome = data.status === 'finished' ? (data.outcome ?? this.gameOutcome) : null;
+          if (data.status === 'finished') {
+            this.pendingDrawOfferBy = null;
+          }
           this.selectedHex = null;
           this.legalMovesForSelection = [];
           this.errorMessage = null;
@@ -545,6 +656,35 @@ export class GameCoordinator {
         }
       } catch {
         this.errorMessage = 'Rejected malformed remote match state payload.';
+        this.publish();
+      }
+    } else if (msg.type === 'DRAW_OFFER') {
+      try {
+        const data = JSON.parse(msg.payload) as {
+          action?: unknown;
+          fromColor?: unknown;
+        };
+        if (
+          (data.action === 'offer' || data.action === 'accept' || data.action === 'decline') &&
+          (data.fromColor === 'w' || data.fromColor === 'b')
+        ) {
+          if (this.matchStatus === 'finished') return;
+          if (data.action === 'offer') {
+            this.pendingDrawOfferBy = data.fromColor;
+            this.errorMessage = null;
+            this.statusMessage = `${colorLabel(data.fromColor)} offered a draw. Accept or decline?`;
+            this.publish();
+          } else if (data.action === 'accept') {
+            this.finishWithAgreedDraw(false);
+          } else if (data.action === 'decline') {
+            this.pendingDrawOfferBy = null;
+            this.errorMessage = null;
+            this.statusMessage = `${colorLabel(data.fromColor)} declined the draw offer.`;
+            this.publish();
+          }
+        }
+      } catch {
+        this.errorMessage = 'Rejected malformed remote draw offer payload.';
         this.publish();
       }
     }
@@ -741,6 +881,7 @@ export class GameCoordinator {
     this.selectedHex = null;
     this.legalMovesForSelection = [];
     this.pendingPromotion = null;
+    this.pendingDrawOfferBy = null;
     if (options.isHumanInitiated || options.isRemote) {
       this.candidateMoves = [];
     }
@@ -929,6 +1070,7 @@ export class GameCoordinator {
     this.selectedHex = null;
     this.legalMovesForSelection = [];
     this.pendingPromotion = null;
+    this.pendingDrawOfferBy = null;
     this.candidateMoves = [];
     this.transpositionTable.clear();
     this.historyTable.clear();
@@ -956,7 +1098,8 @@ export class GameCoordinator {
   public loadGame(
     initialPdtlRaw: string,
     moves: readonly string[],
-    broadcast = true
+    broadcast = true,
+    archivedOutcome: GameOutcome | null = null
   ): void {
     if (broadcast && !this.getCapabilities().canLoadGame) {
       this.errorMessage = this.isGuestConnected()
@@ -1020,16 +1163,17 @@ export class GameCoordinator {
     this.selectedHex = null;
     this.legalMovesForSelection = [];
     this.pendingPromotion = null;
+    this.pendingDrawOfferBy = null;
     this.candidateMoves = [];
     this.transpositionTable.clear();
     this.historyTable.clear();
     this.errorMessage = null;
 
-    const outcome = detectTerminalOutcome(this.state, this.positionKeys);
+    const outcome = detectTerminalOutcome(this.state, this.positionKeys) ?? archivedOutcome;
     this.gameOutcome = outcome;
     this.matchStatus = outcome ? 'finished' : 'paused';
     this.statusMessage = outcome
-      ? `Loaded game (${appliedNotations.length} moves) · ${outcome.label}`
+      ? `Loaded finished game (${appliedNotations.length} moves) · ${outcome.label}`
       : broadcast
         ? `Loaded game (${appliedNotations.length} moves${normalizedInitial ? ', custom initial position' : ', default start'}) · Paused.`
         : `Remote game synchronized (${appliedNotations.length} moves) · Paused.`;
@@ -1049,7 +1193,12 @@ export class GameCoordinator {
       this.publish();
       return;
     }
-    this.loadGame(parsed.initialPdtl, parsed.moves, broadcast);
+    this.loadGame(
+      parsed.initialPdtl,
+      parsed.moves,
+      broadcast,
+      parsed.status === 'finished' ? parsed.outcome : null
+    );
   }
 
   public syncGameToNetwork(): void {
@@ -1165,6 +1314,7 @@ export class GameCoordinator {
       gameMode: this.gameMode,
       matchStatus: this.matchStatus,
       gameOutcome: this.gameOutcome,
+      pendingDrawOfferBy: this.pendingDrawOfferBy,
       isComputing: this.isComputing,
       hasHuman: caps.hasHuman,
       isEngineTurn: caps.isEngineTurn,

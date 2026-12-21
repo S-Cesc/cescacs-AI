@@ -28,11 +28,15 @@ La barra superior de partida (**Match Toolbar**, `src/infrastructure/HexBoardUI.
 - **Represa automàtica (*Automatic Resume*)**: Quan una partida amb participació humana està en estat `paused`, introduir una jugada legal pel jugador humà a qui li toca moure (clicant el tauler, escrivint en `CTL-AN` o prement un botó d'enroc) reprèn automàticament la partida (`active`) i executa la jugada. Si en `paused` li toca moure a la màquina, el motor espera fins que l'usuari premi **Resume**.
 - **Controls en modes amb participació humana**:
   - **Pause / Resume**: Pausa la partida activa (cancel·lant qualsevol cerca en curs o temporitzador pendent mitjançant un `searchToken` monòton) o la reprèn. Quan està pausada, el botó canvia a **Resume**.
+  - **Agree Draw / Offer Draw (`agreed-draw`, `1-1`)**:
+    - En `human-human` local: confirmació en línia (`Confirm Draw (1-1)` / `Cancel`) que finalitza la partida amb `reason: 'agreed-draw'`.
+    - En `human-human` connectat (Host / Guest): envia una oferta de taules (`DRAW_OFFER`) al rival, que veu els botons en línia **Accept Draw (1-1)** i **Decline**; qualsevol jugada o desconnexió cancel·la automàticament una oferta pendent.
+    - En `human-machine` / `machine-human`: el motor avalua la posició des del seu propi punt de vista i accepta les taules (`1-1`) si no té un avantatge significatiu (`<= +35 cp`), o bé les rebutja.
   - **Resign**: Obre una confirmació en línia (`Confirm Resign` / `Cancel`, sense diàlegs bloquejants del navegador) que finalitza la partida (`finished`) atorgant la victòria al rival. En xarxa (Host/Guest), cada instància només pot abandonar pel seu propi color assignat.
 - **Controls en mode `machine-machine`**:
-  - S'amaguen **Pause** i **Resign** i apareix un botó dedicat **Start / Stop** que inicia o atura el bucle de jugades automàtiques (`~750 ms` de separació entre jugades). Aturar-lo deixa la partida en estat `paused`.
+  - S'amaguen **Pause**, **Agree/Offer Draw** i **Resign** i apareix un botó dedicat **Start / Stop** que inicia o atura el bucle de jugades automàtiques (`~750 ms` de separació entre jugades). Aturar-lo deixa la partida en estat `paused`.
 - **Estat `finished` i `New Game`**:
-  - Quan es detecta un desenllaç terminal (escac i mat `3-0`/`0-3`, ofegat `2-1`/`1-2`, material insuficient, repetició triple/quíntuple, regla de 50/75 jugades o abandonament), la partida passa a `finished`, bloqueja noves jugades i mostra el botó **New Game** per reiniciar netament en estat `paused` (bloquejat per a un Guest connectat).
+  - Quan es detecta un desenllaç terminal (escac i mat `3-0`/`0-3`, ofegat `2-1`/`1-2`, material insuficient, repetició triple/quíntuple, regla de 50/75 jugades, taules pactades `agreed-draw` o abandonament), la partida passa a `finished`, bloqueja noves jugades i mostra el botó **New Game** per reiniciar netament en estat `paused` (bloquejat per a un Guest connectat).
 
 ---
 
@@ -57,7 +61,7 @@ Totes les restriccions s'apliquen tant visualment (`HexBoardUI.tsx`, `OpeningBoo
 | Pestanya **Play** (entrada de jugades) | Visible | Visible | Visible | Amagada | Bloquejada al color assignat en xarxa i durant el càlcul o en `finished` |
 | **Communicate Move by Email** | Visible | Visible | Visible | Amagat | Sempre accessible a `Human–Human` com a entrada alternativa del segon jugador |
 | Panell **Multiplayer Network** | Visible | Amagat | Amagat | Amagat | Només disponible a `Human–Human` |
-| **Pause / Resume** i **Resign** | Visible | Visible | Visible | Amagat | Amagats en `finished`; sincronitzats amb el rival en xarxa |
+| **Pause / Resume**, **Agree/Offer Draw** i **Resign** | Visible | Visible | Visible | Amagat | Amagats en `finished`; sincronitzats amb el rival en xarxa (`DRAW_OFFER` / `MATCH_STATE`) |
 | **Start / Stop** | Amagat | Amagat | Amagat | Visible | Substituït per **New Game** en `finished` |
 | **Save Game** | Visible | Visible | Visible | Visible | Actiu només en `paused` o `finished` |
 | **Load Game** i **Setup Position** | Visible | Visible | Visible | Visible | Actiu només en `paused` o `finished` (bloquejat si és **Guest** connectat) |
@@ -76,7 +80,7 @@ En el mode `human-human`, dues instàncies completes d'aquesta mateixa aplicaci�
 - **Instància Guest (parell remot)**:
   - Selecciona el rol **Guest** i s'uneix a la sessió del Host.
   - En rebre `ROLE_ASSIGN`, queda identificada automàticament amb el **color contrari** al del Host, sincronitza el tauler, l'historial i l'estat del partit, i restringeix les entrades locals de moviment al seu color assignat (mentre espera el Host, el tauler es bloqueja amb l'avís corresponent).
-  - Bloqueja el canvi de mode, l'edició de posició i la càrrega de noves partides per evitar divergències amb el Host; continua podent usar **Explore Board**, **Communicate Move by Email**, **Pause/Resume**, **Resign** (del seu color), **Save Game** (en `paused`/`finished`) i desar al **Llibre d'Obertures** (en `paused`).
+  - Bloqueja el canvi de mode, l'edició de posició i la càrrega de noves partides per evitar divergències amb el Host; continua podent usar **Explore Board**, **Communicate Move by Email**, **Pause/Resume**, **Offer/Accept/Decline Draw**, **Resign** (del seu color), **Save Game** (en `paused`/`finished`) i desar al **Llibre d'Obertures** (en `paused`).
   - En desconnectar-se (**Disconnect**), `pendingNetworkRole` i `activeNetworkRole` es reinicien a `'none'`, alliberant tots els bloquejos de rol per continuar en local o per correu electrònic.
 - **Entrada alternativa per Email**: Dins de `human-human`, la secció **Communicate Move by Email** accepta jugades del segon jugador (`source: 'email'`) fins i tot si la connexió de xarxa restringeix l'entrada local a un sol color.
 

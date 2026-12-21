@@ -1,6 +1,6 @@
 # C'escacs: Gestió d'Heurístics, Valors Inicials, Estructures, Fases i Quiescence Search
 
-Aquest document especifica com es gestionen les funcions heurístiques d'avaluació, quins són els seus **valors inicials exactes** en centipeons (`weights-v4-troop-phase-threat-qsearch`), l'estructura de tropes (peons + elefants), les fases progressives de la partida, les penalitzacions de peces amenaçades, la resolució tàctica mitjançant **Quiescence Search** i el flux d'aprenentatge (*self-play*) sense recompilar el kernel CUDA.
+Aquest document especifica com es gestionen les funcions heurístiques d'avaluació, quins són els seus **valors inicials exactes** en centipeons (`weights-v5-king-rights-safety`), l'estructura de tropes (peons + elefants), les fases progressives de la partida, els drets especials i seguretat del Rei, les penalitzacions de peces amenaçades, la resolució tàctica mitjançant **Quiescence Search** i el flux d'aprenentatge (*self-play*) sense recompilar el kernel CUDA.
 
 ---
 
@@ -22,18 +22,19 @@ export interface EvaluatorWeights {
   readonly openingDisciplineWeight: number;
   readonly endgamePawnWeight: number;
   readonly threatPenaltyWeight: number;
+  readonly kingSafetyRightsWeight: number;
 }
 ```
 
 ### Injecció en CPU i CUDA sense recompilar
 - **Extracció de característiques (`src/core/heuristicFeatures.ts`)**: funció pura compartida `extractPositionHeuristicFeatures(state)` utilitzada tant pel motor CPU (`CpuReferenceEvaluator`) com per l'empaquetador CUDA (`cudaSoaCodec.ts`), garantint paritat bit a bit.
-- **CUDA (`CudaEvaluatorAdapter` + `cuda/cescacs_eval.cu`)**: cada paquet binari `CESC` v3 enviat a `/evaluate-batch` inclou una capçalera `EvaluatorWeightsWire` (80 bytes, 20 × `int32`) amb tots els pesos actuals. El servidor CUDA els copia dinàmicament a memòria `__constant__`, de manera que **es poden entrenar o ajustar noves versions de pesos sense recompilar el binari `.cu`**.
+- **CUDA (`CudaEvaluatorAdapter` + `cuda/cescacs_eval.cu`)**: cada paquet binari `CESC` v4 enviat a `/evaluate-batch` inclou una capçalera `EvaluatorWeightsWire` (80 bytes, 20 × `int32`) amb tots els pesos actuals. El servidor CUDA els copia dinàmicament a memòria `__constant__`, de manera que **es poden entrenar o ajustar noves versions de pesos sense recompilar el binari `.cu`**.
 
 ---
 
 ## 2. Valors inicials per defecte (`DEFAULT_HEURISTIC_WEIGHTS`)
 
-Definits a `src/adapters/cpuEvaluatorAdapter.ts` (`version: "weights-v4-troop-phase-threat-qsearch"`), calibrats en **centipeons** (`1 punt oficial = 100 cp`):
+Definits a `src/adapters/cpuEvaluatorAdapter.ts` (`version: "weights-v5-king-rights-safety"`), calibrats en **centipeons** (`1 punt oficial = 100 cp`):
 
 ### Valor material inicial per peça
 | Peça | Codi | Valor oficial (pts) | Valor inicial (`material` en cp) |
@@ -61,6 +62,7 @@ Definits a `src/adapters/cpuEvaluatorAdapter.ts` (`version: "weights-v4-troop-ph
 | **`openingDisciplineWeight`** | `20` cp | Penalització per mobilització prematura de peces majors (`R,V,D`) i pegassos (`G`) en obertura fora de suport segur des de la rereguarda. |
 | **`endgamePawnWeight`** | `10` cp | Bonificació de peons avançats i defensats al final, juntament amb penalització d'elefants que ja no protegeixen cap peó. |
 | **`threatPenaltyWeight`** | `3` (30%) | Penalització estàtica sobre peces amenaçades (`30%` del valor si indefensa, o `30%` de `val(peça) - val(atacant_mínim)` si defensada contra peça inferior). |
+| **`kingSafetyRightsWeight`** | `5` cp | Drets especials del Rei (`G1`/`G27`), seguretat i refugi del Rei (escut, pressió a l'anell, debilitat si queda encaixat sense moviments especials) i coordinació estratègica de les Torres afectades en l'enroc (`KRK`, `KRD`, `KRR`). |
 
 ---
 
@@ -103,7 +105,7 @@ A C'escacs, l'estructura de peons inclou també els **Elefants (`E`)**:
 La transició entre fases és **contínua i suau** (`opening + middlegame + endgame = 1`):
 1. **Obertura (~primeres 15 jugades)**: corba cosinus suau que decau progressivament amb `moveNumber` i amb els intercanvis primerencs.
    - Protagonistes: **peons, elefants** i suport de **peces menors (`N, J`)** cap al centre.
-   - **Disciplina de majors i pegassos (`openingDisciplineDiff`)**: les peces majors (`R, V, D`) i mitjanes (`G`) reben penalització si es mobilitzen fora de la rereguarda (`line > 7` / `> 8` per a Blanques); la seva mobilitat només es compta en obertura quan participen des d'una posició segura de rereguarda donant suport a les peces menors.
+   - **Disciplina de majors i pegassos (`openingDisciplineDiff`)**: les peces majors (`V, D`) fora de `line <= 7` (`>= 21` per a Negres) i els pegassos/torres (`G, R`) fora de la pròpia cort (`line <= 8` / `>= 20`, incloent-hi tots els destins legals d'enroc com `H8`/`H20`) reben penalització si es mobilitzen prematurament; la seva mobilitat només es compta en obertura quan participen des d'una posició segura de rereguarda donant suport a les peces menors.
 2. **Mig joc (`middlegame`)**: maximitza la mobilitat activa de les peces majors i mitjanes, l'avantatge material i la solidesa estructural.
 3. **Final (`endgame`)**: creix progressivament quan algun dels jugadors queda amb **≤ 1 peça major** (amb suport menor/mitjà) o amb **2 peces majors sense suport d'altres peces**:
    - Els **peons avançats i ben defensats** (i especialment els peons passats) reben un fort multiplicador (`endgamePawnDiff`).
@@ -115,13 +117,19 @@ Avaluació estàtica complementària a la *Quiescence Search* per a tota peça `
 - **Indefensa**: penalització proporcional al valor de `X` (`30%` de `val(X)`).
 - **Defensada contra peça de menor valor**: si l'atacant de menor valor que amenaça `X` té valor inferior a `X`, penalització proporcional a `val(X) - val(atacant_mínim)` (`30%` de la diferència).
 
+### 3.8 Drets especials del Rei, seguretat estratègica i enroc (`kingSafetyRightsDiff`)
+Funció purament basada en l'estat (100% compatible amb la *Transposition Table*, sense dependència d'historial) escalada per `kingSafetyRightsWeight` (`5 cp`/unitat):
+- **Retenció dels drets especials del Rei (`G1`/`G27`)**: atorga `+4` unitats (`+20 cp`) per conservar el **salt del Rei** (`flags.k`), `+2` unitats (`+10 cp`) per cada enroc disponible amb torre no moguda a `C3`/`I3` (`C25`/`I25`), i `+1` unitat (`+5 cp`) addicional per la sinergia d'enroc doble (`KRR`), fins a un màxim de `+45 cp` (`RKR`). Moure el Rei fa perdre aquests drets (penalitzant moviments innecessaris del Rei en obertura i mig joc), però la magnitud calibrada **mai impedeix una captura sòlida del Rei** (fins i tot un peó de `+100 cp` supera àmpliament la pèrdua de drets). El terme s'atenua progressivament al final (`1 - 0.8 × endgame`) perquè el Rei pugui activar-se lliurement.
+- **Seguretat resultant del Rei i debilitat per pèrdua de mobilitat**: valora el refugi a la pròpia cort (`line <= 8` / `>= 20`) enfront d'exposició al mig del tauler, premia l'escut de peces pròpies a l'anell de 12 hexcacs al voltant del Rei i penalitza fortament els atacs rivals sobre el Rei i el seu anell (especialment hexcacs indefensos). A més, un cop el Rei ha perdut els moviments especials (`!flags.k`), quedar encaixat amb `0` o `1` escapatòries segures s'agreuja amb una penalització addicional (`-20 cp` / `-10 cp`), mentre que disposar de `>= 4` caselles segures es bonifica (`+10 cp`). Així, un **salt del Rei** només resulta favorable quan millora la conveniència i seguretat final del Rei (o suma el benefici d'una captura segura sense exposar-lo).
+- **Posició estratègica de les Torres afectades en l'enroc (`KRK`, `KRD`, `KRR`)**: avalua conjuntament el Rei i les Torres que intervenen en un enroc (fins a tres peces): premia l'adjacència ortogonal segura Rei-Torre dins la pròpia cort (`+15 cp` per torre, `+30 cp` per a `KRR`), les **Torres connectades** en un raig ortogonal lliure (`+15 cp`) i l'activació segura de Torres fora dels racons inicials (`C3`/`I3` o `C25`/`I25`) amb bon abast ortogonal (`+10` a `+15 cp` per torre). D'aquesta manera, un enroc estratègicament sòlid compensa amb escreix la pèrdua de drets, mentre que un enroc cap a un anell atacat o amb torres mal situades queda penalitzat.
+
 ---
 
 ## 4. Pipeline d'aprenentatge automàtic (Self-Play)
 
-L'entrenament de nous pesos s'executa en un **driver headless** (Capa 4) sobre CPU Dual Xeon + GPU NVIDIA (incloent-hi GTX 1060 6GB), delegant l'avaluació massiva en lots via `CESC` SoA v3:
+L'entrenament de nous pesos s'executa en un **driver headless** (Capa 4) sobre CPU Dual Xeon + GPU NVIDIA (incloent-hi GTX 1060 6GB), delegant l'avaluació massiva en lots via `CESC` SoA v4:
 
-1. **Etapa A — Texel Tuning**: genera partides *self-play* i optimitza tot el vector `EvaluatorWeights` (`weights-v4`) mitjançant **Adam / L-BFGS** minimitzant l'error sigmoïdal respecte al resultat oficial (`3-0`, `0-3`, `1-1`, `2-1`, `1-2`).
+1. **Etapa A — Texel Tuning**: genera partides *self-play* i optimitza tot el vector `EvaluatorWeights` (`weights-v5`) mitjançant **Adam / L-BFGS** minimitzant l'error sigmoïdal respecte al resultat oficial (`3-0`, `0-3`, `1-1`, `2-1`, `1-2`).
 2. **Etapa B — TD-Leaf($\lambda$)**: ajusta els pesos comparant l'avaluació estàtica amb cerques Alfa-Beta/Quiescence profundes.
 3. **Etapa C — NNUE / Xarxa valor-política (Opcional)**: entrena xarxes d'entrades esparses `(piece_type, color, ctl_hex_id[0..168])` en GPU.
 4. **Porta de promoció (SPRT Arena)**: els nous pesos només substitueixen la versió vigent si superen un test estadístic **SPRT** (*Sequential Probability Ratio Test*).

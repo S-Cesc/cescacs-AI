@@ -1,14 +1,42 @@
-import { GameState, INITIAL_CESCACS_PDTL } from './gameState';
+import {
+  GameArchiveStatus,
+  GameOutcome,
+  GameOutcomeReason,
+  GameState,
+  INITIAL_CESCACS_PDTL,
+  OfficialCescacsResult,
+  formatOfficialCescacsResult,
+} from './gameState';
 import { formatCtlAnMove, parsePdtl, serializePdtl } from './notation';
 
 export interface SerializedCescacsGame {
   readonly format: 'cescacs-game-v1';
+  /** Explicitly distinguishes finished games from games still in progress. */
+  readonly status: GameArchiveStatus;
+  /** Official C'escacs score ('3-0', '0-3', '2-1', '1-2', '1-1', or '*' while in progress). */
+  readonly result: OfficialCescacsResult;
+  /** Structured termination details when finished, or null while in progress. */
+  readonly outcome: GameOutcome | null;
   /** Empty string ("") when the game starts from the default initial position. */
   readonly initialPdtl: string;
   /** All subsequent moves played from the initial position in CTL-AN notation. */
   readonly moves: readonly string[];
   readonly currentPdtl: string;
   readonly savedAtIso: string;
+}
+
+export interface SerializeGameArchiveOptions {
+  readonly status?: GameArchiveStatus;
+  readonly outcome?: GameOutcome | null;
+}
+
+export interface ParsedGameArchive {
+  readonly ok: true;
+  readonly initialPdtl: string;
+  readonly moves: string[];
+  readonly status: GameArchiveStatus;
+  readonly result: OfficialCescacsResult;
+  readonly outcome: GameOutcome | null;
 }
 
 /**
@@ -30,10 +58,21 @@ export function normalizeInitialPdtl(pdtl?: string | null): string {
 
 export function serializeGameArchive(
   state: GameState,
-  initialPdtl?: string
+  initialPdtl?: string,
+  options?: SerializeGameArchiveOptions
 ): SerializedCescacsGame {
+  const outcome = options?.outcome ?? null;
+  const status: GameArchiveStatus =
+    options?.status ?? (outcome ? 'finished' : 'in-progress');
+  const effectiveOutcome = status === 'finished' ? outcome : null;
+  const result: OfficialCescacsResult =
+    status === 'finished' ? formatOfficialCescacsResult(effectiveOutcome) : '*';
+
   return {
     format: 'cescacs-game-v1',
+    status,
+    result,
+    outcome: effectiveOutcome,
     initialPdtl: normalizeInitialPdtl(initialPdtl),
     moves: state.history.map(formatCtlAnMove),
     currentPdtl: serializePdtl(state),
@@ -83,9 +122,63 @@ export function formatGameTranscript(state: GameState, initialPdtl?: string): st
   return lines.join('\n');
 }
 
+const VALID_OUTCOME_REASONS = new Set<GameOutcomeReason>([
+  'checkmate',
+  'stalemate',
+  'insufficient-material',
+  'threefold-repetition',
+  'fivefold-repetition',
+  'fifty-move',
+  'seventy-five-move',
+  'agreed-draw',
+  'resignation',
+]);
+
+const VALID_RESULTS = new Set<OfficialCescacsResult>(['3-0', '0-3', '2-1', '1-2', '1-1', '*']);
+
+function parseArchivedOutcome(raw: unknown): GameOutcome | null | 'invalid' {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'object') return 'invalid';
+  const obj = raw as Record<string, unknown>;
+  if (
+    typeof obj.reason !== 'string' ||
+    !VALID_OUTCOME_REASONS.has(obj.reason as GameOutcomeReason)
+  ) {
+    return 'invalid';
+  }
+  if (obj.winner !== 'w' && obj.winner !== 'b' && obj.winner !== 'draw') {
+    return 'invalid';
+  }
+  if (typeof obj.label !== 'string' || obj.label.trim().length === 0) {
+    return 'invalid';
+  }
+  return {
+    reason: obj.reason as GameOutcomeReason,
+    winner: obj.winner,
+    label: obj.label.trim(),
+  };
+}
+
+function inferOutcomeFromResult(result: OfficialCescacsResult): GameOutcome | null {
+  switch (result) {
+    case '3-0':
+      return { reason: 'resignation', winner: 'w', label: 'White wins (3-0)' };
+    case '0-3':
+      return { reason: 'resignation', winner: 'b', label: 'Black wins (0-3)' };
+    case '2-1':
+      return { reason: 'stalemate', winner: 'w', label: 'Stalemate (2-1) — White wins' };
+    case '1-2':
+      return { reason: 'stalemate', winner: 'b', label: 'Stalemate (1-2) — Black wins' };
+    case '1-1':
+      return { reason: 'agreed-draw', winner: 'draw', label: 'Draw by agreement (1-1)' };
+    default:
+      return null;
+  }
+}
+
 export function parseGameArchive(
   rawText: string
-): { ok: true; initialPdtl: string; moves: string[] } | { ok: false; error: string } {
+): ParsedGameArchive | { ok: false; error: string } {
   const trimmed = rawText.trim();
   if (!trimmed) {
     return { ok: false, error: 'Game data is empty.' };
@@ -94,7 +187,7 @@ export function parseGameArchive(
   // 1. Try JSON game archive format
   if (trimmed.startsWith('{')) {
     try {
-      const parsed = JSON.parse(trimmed) as Partial<SerializedCescacsGame>;
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
       if (!Array.isArray(parsed.moves)) {
         return { ok: false, error: 'JSON game archive must include a "moves" array.' };
       }
@@ -102,10 +195,52 @@ export function parseGameArchive(
         .map((m) => String(m).trim())
         .filter((m) => m.length > 0);
       const initialRaw = typeof parsed.initialPdtl === 'string' ? parsed.initialPdtl.trim() : '';
+
+      let status: GameArchiveStatus | null = null;
+      if (parsed.status !== undefined) {
+        if (parsed.status !== 'in-progress' && parsed.status !== 'finished') {
+          return {
+            ok: false,
+            error: 'JSON game archive "status" must be "in-progress" or "finished".',
+          };
+        }
+        status = parsed.status;
+      }
+
+      let result: OfficialCescacsResult | null = null;
+      if (parsed.result !== undefined) {
+        if (typeof parsed.result !== 'string' || !VALID_RESULTS.has(parsed.result as OfficialCescacsResult)) {
+          return {
+            ok: false,
+            error: 'JSON game archive "result" must be "3-0", "0-3", "2-1", "1-2", "1-1", or "*".',
+          };
+        }
+        result = parsed.result as OfficialCescacsResult;
+      }
+
+      const parsedOutcome = parseArchivedOutcome(parsed.outcome);
+      if (parsedOutcome === 'invalid') {
+        return { ok: false, error: 'JSON game archive contains an invalid "outcome" object.' };
+      }
+
+      const resolvedStatus: GameArchiveStatus =
+        status ?? (parsedOutcome !== null || (result !== null && result !== '*') ? 'finished' : 'in-progress');
+      const resolvedOutcome: GameOutcome | null =
+        resolvedStatus === 'finished'
+          ? (parsedOutcome ?? (result ? inferOutcomeFromResult(result) : null))
+          : null;
+      const resolvedResult: OfficialCescacsResult =
+        resolvedStatus === 'finished'
+          ? (result && result !== '*' ? result : formatOfficialCescacsResult(resolvedOutcome))
+          : '*';
+
       return {
         ok: true,
         initialPdtl: initialRaw,
         moves,
+        status: resolvedStatus,
+        result: resolvedResult,
+        outcome: resolvedOutcome,
       };
     } catch {
       return { ok: false, error: 'Invalid JSON syntax in saved game.' };
@@ -132,6 +267,9 @@ export function parseGameArchive(
     ok: true,
     initialPdtl,
     moves: tokens,
+    status: 'in-progress',
+    result: '*',
+    outcome: null,
   };
 }
 

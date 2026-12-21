@@ -15,7 +15,7 @@ import {
   formatMoveForEmail,
   serializeGameArchive,
 } from '../core/gameArchive';
-import { GameState } from '../core/gameState';
+import { GameState, PieceColor } from '../core/gameState';
 import {
   HexCoord,
   generateCescacsBoard,
@@ -48,6 +48,7 @@ export class BoardPresenter implements IGamePresenter {
     gameMode: GameMode;
     matchStatus: MatchStatus;
     gameOutcome: GameOutcome | null;
+    pendingDrawOfferBy: PieceColor | null;
     isComputing: boolean;
     hasHuman: boolean;
     isEngineTurn: boolean;
@@ -73,6 +74,7 @@ export class BoardPresenter implements IGamePresenter {
       gameMode,
       matchStatus,
       gameOutcome,
+      pendingDrawOfferBy,
       isComputing,
       hasHuman,
       isEngineTurn,
@@ -123,7 +125,14 @@ export class BoardPresenter implements IGamePresenter {
       isCustomInitialPosition: initialPdtl !== '',
       pdtlString: serializePdtl(state),
       transcriptText: formatGameTranscript(state, initialPdtl),
-      gameArchiveJson: JSON.stringify(serializeGameArchive(state, initialPdtl), null, 2),
+      gameArchiveJson: JSON.stringify(
+        serializeGameArchive(state, initialPdtl, {
+          status: matchStatus === 'finished' ? 'finished' : 'in-progress',
+          outcome: matchStatus === 'finished' ? gameOutcome : null,
+        }),
+        null,
+        2
+      ),
       emailDraft: formatMoveForEmail(state, initialPdtl),
       candidateMoves,
       availableCastlings,
@@ -131,6 +140,7 @@ export class BoardPresenter implements IGamePresenter {
       gameMode,
       matchStatus,
       gameOutcome,
+      pendingDrawOfferBy,
       isComputing,
       hasHuman,
       isEngineTurn,

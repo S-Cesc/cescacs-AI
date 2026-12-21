@@ -1,5 +1,16 @@
-import { GameState, Move, PieceColor, PieceType } from '../core/gameState';
+import {
+  GameArchiveStatus,
+  GameOutcome,
+  GameOutcomeReason,
+  GameState,
+  Move,
+  OfficialCescacsResult,
+  PieceColor,
+  PieceType,
+} from '../core/gameState';
 import { HexCoord } from '../core/hexCoords';
+
+export type { GameArchiveStatus, GameOutcome, GameOutcomeReason, OfficialCescacsResult };
 
 export interface CandidateMoveScore {
   readonly move: Move;
@@ -54,22 +65,6 @@ export type MatchStatus = 'paused' | 'active' | 'finished';
 
 export type NetworkPeerRole = 'none' | 'host' | 'guest';
 
-export type GameOutcomeReason =
-  | 'checkmate'
-  | 'stalemate'
-  | 'insufficient-material'
-  | 'threefold-repetition'
-  | 'fivefold-repetition'
-  | 'fifty-move'
-  | 'seventy-five-move'
-  | 'resignation';
-
-export interface GameOutcome {
-  readonly reason: GameOutcomeReason;
-  readonly winner: PieceColor | 'draw';
-  readonly label: string;
-}
-
 export interface MultiplayerRoleState {
   readonly isRemoteConnected: boolean;
   readonly role: NetworkPeerRole;
@@ -100,6 +95,7 @@ export interface BoardViewModel {
   readonly gameMode: GameMode;
   readonly matchStatus: MatchStatus;
   readonly gameOutcome: GameOutcome | null;
+  readonly pendingDrawOfferBy: PieceColor | null;
   readonly isComputing: boolean;
   readonly hasHuman: boolean;
   readonly isEngineTurn: boolean;
@@ -127,6 +123,7 @@ export interface IGamePresenter {
     gameMode: GameMode;
     matchStatus: MatchStatus;
     gameOutcome: GameOutcome | null;
+    pendingDrawOfferBy: PieceColor | null;
     isComputing: boolean;
     hasHuman: boolean;
     isEngineTurn: boolean;
@@ -149,12 +146,15 @@ export interface TransportState {
   readonly detail: string;
 }
 
+export type DrawOfferAction = 'offer' | 'accept' | 'decline';
+
 export type NetworkMessageType =
   | 'MOVE'
   | 'PDTL_RESET'
   | 'GAME_SYNC'
   | 'ROLE_ASSIGN'
-  | 'MATCH_STATE';
+  | 'MATCH_STATE'
+  | 'DRAW_OFFER';
 
 export interface NetworkMessageDTO {
   readonly senderId: string;
@@ -171,6 +171,7 @@ export interface INetworkTransport {
   sendGameSync(initialPdtl: string, moves: readonly string[]): void;
   sendRoleAssign(hostColor: PieceColor): void;
   sendMatchState(status: MatchStatus, outcome: GameOutcome | null): void;
+  sendDrawOffer(action: DrawOfferAction, fromColor: PieceColor): void;
   subscribe(listener: (msg: NetworkMessageDTO) => void): () => void;
   getState(): TransportState;
   subscribeState(listener: (state: TransportState) => void): () => void;
@@ -190,6 +191,7 @@ export interface EvaluatorWeights {
   readonly openingDisciplineWeight: number;
   readonly endgamePawnWeight: number;
   readonly threatPenaltyWeight: number;
+  readonly kingSafetyRightsWeight: number;
 }
 
 export interface IBatchEvaluator {

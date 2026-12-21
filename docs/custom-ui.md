@@ -42,13 +42,14 @@ La teva UI **no llegeix mai directament l'estat intern del joc** (`GameState`). 
 - **`isCustomInitialPosition`**: `true` si `initialPdtl !== ""`.
 - **`pdtlString`**: Estat complet actual en format `PDTL` (per mostrar-lo, copiar-lo o desar-lo).
 - **`transcriptText`**: Transcripció completa en text pla amb capçalera `[InitialPDTL "..."]` i jugades numerades.
-- **`gameArchiveJson`**: JSON llest per desar la partida (`{ format: "cescacs-game-v1", initialPdtl, moves, currentPdtl, savedAtIso }`).
+- **`gameArchiveJson`**: JSON llest per desar la partida (`{ format: "cescacs-game-v1", status, result, outcome, initialPdtl, moves, currentPdtl, savedAtIso }`), distingint explícitament partides `"in-progress"` (`result: "*"`, `outcome: null`) de `"finished"` (`3-0`/`0-3`/`2-1`/`1-2`/`1-1` + `outcome`).
 - **`emailDraft`**: Objecte `{ subject, body, mailtoHref }` llest per copiar o obrir al client de correu electrònic amb l'última jugada, el PDTL actual i la transcripció.
 
 ### Modes, cicle de vida, xarxa Host/Guest i banderes de capacitat
 - **`gameMode`**: `'human-human' | 'human-machine' | 'machine-human' | 'machine-machine'`.
 - **`matchStatus`**: `'paused' | 'active' | 'finished'`.
-- **`gameOutcome`**: `{ reason: 'checkmate' | 'stalemate' | 'insufficient-material' | 'threefold-repetition' | 'fivefold-repetition' | 'fifty-move' | 'seventy-five-move' | 'resignation', winner: 'w' | 'b' | 'draw', label: string } | null`.
+- **`gameOutcome`**: `{ reason: 'checkmate' | 'stalemate' | 'insufficient-material' | 'threefold-repetition' | 'fivefold-repetition' | 'fifty-move' | 'seventy-five-move' | 'agreed-draw' | 'resignation', winner: 'w' | 'b' | 'draw', label: string } | null`.
+- **`pendingDrawOfferBy`**: Color (`'w' | 'b'`) que té una proposta de taules pendent de resposta en xarxa, o `null`.
 - **`isComputing`**: `true` mentre el motor calcula la jugada següent (al prototip mostra l'avís a la cantonada superior esquerra del tauler sense vel fosc).
 - **`multiplayer`**: `{ isRemoteConnected, role: 'none' | 'host' | 'guest', hostColor: 'w' | 'b', localColor: 'w' | 'b' | null }`.
 - **Banderes autoritàries de UI**: `hasHuman`, `isGuestConnected`, `canSwitchMode`, `canSaveGame`, `canLoadGame`, `canEditPosition`, `canSaveToOpeningBook`, `canExploreBoard`, `canUsePlayTab`, `canUseMultiplayer`, `canUseEmailMoveInput`, `isBoardLocked`, `boardLockReason`.
@@ -69,7 +70,7 @@ La teva UI no executa mai regles ni modifica el tauler pel seu compte. Quan l'us
 - `boardController.handleConfirmPromotion(pieceType)`: Quan l'usuari escull una peça a `pendingPromotion.options`.
 - `boardController.handleCastling(code)`: Quan l'usuari prem un enroc concret (ex. `"KRD-DE"` o `"KRR-FGG"`).
 - `boardController.handleSetGameMode(mode)`: Canvia entre `human-human`, `human-machine`, `machine-human` i `machine-machine` (només en `paused` o `finished`, mai en mode Guest connectat).
-- `boardController.handlePauseGame()` / `handleResumeGame()` / `handleResignGame()` / `handleNewGame()`: Controlen el cicle de vida (`Pause`/`Resume`, `Start`/`Stop` en `machine-machine`, `Resign` i `New Game`).
+- `boardController.handlePauseGame()` / `handleResumeGame()` / `handleOfferOrAgreeDraw()` / `handleAcceptDrawOffer()` / `handleDeclineDrawOffer()` / `handleResignGame()` / `handleNewGame()`: Controlen el cicle de vida (`Pause`/`Resume`, `Start`/`Stop` en `machine-machine`, `Agree Draw` / `Offer Draw` + `Accept`/`Decline`, `Resign` i `New Game`).
 - `boardController.handleSetPreferredHostColor(color)` / `handlePrepareNetworkRole(role, offerHostColor?)`: Configura el color del Host o prepara la instància en rol `host` / `guest`.
 - `boardController.createExplorationSnapshot()`: Retorna una còpia aïllada del `GameState` actual per obrir un hexcaquer d'exploració de variants (sense alterar la partida activa ni emetre res per xarxa).
 - `boardController.analyzePositionForBothSides(state, topN)`: Calcula simultàniament les peces amenaçades (`analyzeThreatenedPieces`) i la previsió de millors peces/jugades tant per al jugador actiu com per a l'oponent (`docs/exploration-sandbox.md`).
@@ -97,7 +98,7 @@ Si substitueixes `src/infrastructure/NetworkPanel.tsx` per la teva pròpia UI de
   - **Mateix navegador (`broadcastTransport`)**: `connect()`, `disconnect()`.
   - **Relay WebSocket (`webSocketTransport`)**: `connect('ws://...')`, `disconnect()`.
 
-No cal fer res manualment per enviar o rebre jugades: `GameCoordinator` ja sincronitza automàticament les jugades locals (`MOVE`), l'assignació de rol Host/Guest (`ROLE_ASSIGN`), l'estat de partida (`MATCH_STATE`), els canvis de posició (`PDTL_RESET`) i les partides carregades (`GAME_SYNC`), i valida totes les dades rebudes abans d'actualitzar el `BoardViewModel`. Si vols forçar una resincronització manual des del Host, només cal cridar `textController.syncGameToPeer()`.
+No cal fer res manualment per enviar o rebre jugades: `GameCoordinator` ja sincronitza automàticament les jugades locals (`MOVE`), l'assignació de rol Host/Guest (`ROLE_ASSIGN`), l'estat de partida (`MATCH_STATE`), les ofertes/acceptacions/rebuigs de taules (`DRAW_OFFER`), els canvis de posició (`PDTL_RESET`) i les partides carregades (`GAME_SYNC`), i valida totes les dades rebudes abans d'actualitzar el `BoardViewModel`. Si vols forçar una resincronització manual des del Host, només cal cridar `textController.syncGameToPeer()`.
 
 ---
 

@@ -23,6 +23,7 @@ __constant__ int32_t d_troop_structure_weight;
 __constant__ int32_t d_opening_discipline_weight;
 __constant__ int32_t d_endgame_pawn_weight;
 __constant__ int32_t d_threat_penalty_weight;
+__constant__ int32_t d_king_safety_rights_weight;
 
 __constant__ uint8_t d_hex_color[NUM_HEXES];    // 0, 1, or 2 (line % 3)
 __constant__ uint8_t d_hex_dist_f14[NUM_HEXES]; // hexDistance(F14, coord)
@@ -76,6 +77,7 @@ __global__ void cescacsEvalKernel(
     const int16_t* __restrict__ openingDisciplineDiff,
     const int16_t* __restrict__ endgamePawnDiff,
     const int16_t* __restrict__ threatPenaltyDiff,
+    const int16_t* __restrict__ kingSafetyRightsDiff,
     const uint8_t* __restrict__ hexPlanes,
     int32_t* __restrict__ outScores,
     uint32_t batchSize,
@@ -145,6 +147,7 @@ __global__ void cescacsEvalKernel(
     score += static_cast<int32_t>(openingDisciplineDiff[tid]) * d_opening_discipline_weight;
     score += static_cast<int32_t>(endgamePawnDiff[tid]) * d_endgame_pawn_weight;
     score += static_cast<int32_t>(threatPenaltyDiff[tid]) * d_threat_penalty_weight;
+    score += static_cast<int32_t>(kingSafetyRightsDiff[tid]) * d_king_safety_rights_weight;
   } else {
     score += rawCenterScore;
     score += (pseudoMobilityEstimate / 4) * d_mobility_weight;
@@ -174,6 +177,7 @@ struct CudaEvaluatorContext::Impl {
   int16_t* d_openingDisciplineDiff = nullptr;
   int16_t* d_endgamePawnDiff = nullptr;
   int16_t* d_threatPenaltyDiff = nullptr;
+  int16_t* d_kingSafetyRightsDiff = nullptr;
   uint8_t* d_hexPlanes = nullptr;
   int32_t* d_scores = nullptr;
 
@@ -232,6 +236,7 @@ struct CudaEvaluatorContext::Impl {
     if (d_openingDisciplineDiff) { cudaFree(d_openingDisciplineDiff); d_openingDisciplineDiff = nullptr; }
     if (d_endgamePawnDiff) { cudaFree(d_endgamePawnDiff); d_endgamePawnDiff = nullptr; }
     if (d_threatPenaltyDiff) { cudaFree(d_threatPenaltyDiff); d_threatPenaltyDiff = nullptr; }
+    if (d_kingSafetyRightsDiff) { cudaFree(d_kingSafetyRightsDiff); d_kingSafetyRightsDiff = nullptr; }
     if (d_hexPlanes) { cudaFree(d_hexPlanes); d_hexPlanes = nullptr; }
     if (d_scores) { cudaFree(d_scores); d_scores = nullptr; }
     capacityPitch = 0;
@@ -242,7 +247,7 @@ struct CudaEvaluatorContext::Impl {
     releaseBuffers();
 
     const size_t maxInputBytes =
-        requiredPitch * (1 + 9 * sizeof(int16_t) + NUM_HEXES);
+        requiredPitch * (1 + 10 * sizeof(int16_t) + NUM_HEXES);
     const size_t maxOutputBytes = requiredPitch * sizeof(int32_t);
 
     for (int i = 0; i < 2; ++i) {
@@ -264,6 +269,7 @@ struct CudaEvaluatorContext::Impl {
         cudaMalloc(&d_openingDisciplineDiff, requiredPitch * sizeof(int16_t)) != cudaSuccess ||
         cudaMalloc(&d_endgamePawnDiff, requiredPitch * sizeof(int16_t)) != cudaSuccess ||
         cudaMalloc(&d_threatPenaltyDiff, requiredPitch * sizeof(int16_t)) != cudaSuccess ||
+        cudaMalloc(&d_kingSafetyRightsDiff, requiredPitch * sizeof(int16_t)) != cudaSuccess ||
         cudaMalloc(&d_hexPlanes, requiredPitch * NUM_HEXES) != cudaSuccess ||
         cudaMalloc(&d_scores, requiredPitch * sizeof(int32_t)) != cudaSuccess) {
       std::snprintf(initError, sizeof(initError), "cudaMalloc device allocation failed");
@@ -330,7 +336,7 @@ BatchEvalResult CudaEvaluatorContext::evaluatePacket(
   std::memcpy(&hdr, packetBytes, sizeof(hdr));
   if (hdr.magic != PACKET_MAGIC || hdr.version != PACKET_VERSION || hdr.numHexes != NUM_HEXES) {
     res.ok = false;
-    std::snprintf(res.error, sizeof(res.error), "Invalid CESC magic/version/hexes (expected v3)");
+    std::snprintf(res.error, sizeof(res.error), "Invalid CESC magic/version/hexes (expected v4)");
     return res;
   }
   if (hdr.batchSize == 0) {
@@ -348,11 +354,11 @@ BatchEvalResult CudaEvaluatorContext::evaluatePacket(
   const size_t planesBytes = static_cast<size_t>(hdr.pitch) * NUM_HEXES;
   const size_t expectedTotal =
       sizeof(PacketHeader) + sizeof(EvaluatorWeightsWire) +
-      turnsBytes + 9 * i16Bytes + planesBytes;
+      turnsBytes + 10 * i16Bytes + planesBytes;
 
   if (packetSize < expectedTotal) {
     res.ok = false;
-    std::snprintf(res.error, sizeof(res.error), "Packet smaller than expected SoA v3 payload");
+    std::snprintf(res.error, sizeof(res.error), "Packet smaller than expected SoA v4 payload");
     return res;
   }
 
@@ -378,6 +384,7 @@ BatchEvalResult CudaEvaluatorContext::evaluatePacket(
   cudaMemcpyToSymbol(d_opening_discipline_weight, &weights.openingDisciplineWeight, sizeof(int32_t));
   cudaMemcpyToSymbol(d_endgame_pawn_weight, &weights.endgamePawnWeight, sizeof(int32_t));
   cudaMemcpyToSymbol(d_threat_penalty_weight, &weights.threatPenaltyWeight, sizeof(int32_t));
+  cudaMemcpyToSymbol(d_king_safety_rights_weight, &weights.kingSafetyRightsWeight, sizeof(int32_t));
 
   const int slot = impl_->activeStream;
   impl_->activeStream ^= 1;
@@ -385,7 +392,7 @@ BatchEvalResult CudaEvaluatorContext::evaluatePacket(
 
   const uint8_t* payloadPtr =
       packetBytes + sizeof(PacketHeader) + sizeof(EvaluatorWeightsWire);
-  const size_t payloadBytes = turnsBytes + 9 * i16Bytes + planesBytes;
+  const size_t payloadBytes = turnsBytes + 10 * i16Bytes + planesBytes;
   std::memcpy(impl_->h_pinnedIn[slot], payloadPtr, payloadBytes);
 
   const uint8_t* pinnedTurns = impl_->h_pinnedIn[slot];
@@ -398,7 +405,8 @@ BatchEvalResult CudaEvaluatorContext::evaluatePacket(
   const uint8_t* pinnedOpenDisc = pinnedTroop + i16Bytes;
   const uint8_t* pinnedEndgamePawn = pinnedOpenDisc + i16Bytes;
   const uint8_t* pinnedThreat = pinnedEndgamePawn + i16Bytes;
-  const uint8_t* pinnedPlanes = pinnedThreat + i16Bytes;
+  const uint8_t* pinnedKingSafetyRights = pinnedThreat + i16Bytes;
+  const uint8_t* pinnedPlanes = pinnedKingSafetyRights + i16Bytes;
 
   const auto t0 = std::chrono::steady_clock::now();
 
@@ -412,6 +420,7 @@ BatchEvalResult CudaEvaluatorContext::evaluatePacket(
   cudaMemcpyAsync(impl_->d_openingDisciplineDiff, pinnedOpenDisc, i16Bytes, cudaMemcpyHostToDevice, stream);
   cudaMemcpyAsync(impl_->d_endgamePawnDiff, pinnedEndgamePawn, i16Bytes, cudaMemcpyHostToDevice, stream);
   cudaMemcpyAsync(impl_->d_threatPenaltyDiff, pinnedThreat, i16Bytes, cudaMemcpyHostToDevice, stream);
+  cudaMemcpyAsync(impl_->d_kingSafetyRightsDiff, pinnedKingSafetyRights, i16Bytes, cudaMemcpyHostToDevice, stream);
   cudaMemcpyAsync(impl_->d_hexPlanes, pinnedPlanes, planesBytes, cudaMemcpyHostToDevice, stream);
 
   constexpr uint32_t kThreads = 256;
@@ -427,6 +436,7 @@ BatchEvalResult CudaEvaluatorContext::evaluatePacket(
       impl_->d_openingDisciplineDiff,
       impl_->d_endgamePawnDiff,
       impl_->d_threatPenaltyDiff,
+      impl_->d_kingSafetyRightsDiff,
       impl_->d_hexPlanes,
       impl_->d_scores,
       hdr.batchSize,

@@ -24,6 +24,7 @@ import {
   findKingHex,
   generateAllPseudoMoves,
   isHexAttackedBy,
+  parseCastlingFlags,
 } from './ruleEngine';
 import { McCooeyEndgameAssessment, assessMcCooeyEndgame } from './endgameKnowledge';
 
@@ -107,6 +108,7 @@ export interface PositionHeuristicFeatures {
   readonly openingDisciplineDiff: number;
   readonly endgamePawnDiff: number;
   readonly threatPenaltyDiff: number;
+  readonly kingSafetyRightsDiff: number;
   readonly endgameAssessment: McCooeyEndgameAssessment;
 }
 
@@ -756,10 +758,10 @@ function isRearSupportPosition(
 ): { inRearZone: boolean; supportsMinor: boolean; isSafe: boolean } {
   const inRearZone =
     piece.color === 'w'
-      ? piece.type === 'G'
+      ? piece.type === 'G' || piece.type === 'R'
         ? from.line <= 8
         : from.line <= 7
-      : piece.type === 'G'
+      : piece.type === 'G' || piece.type === 'R'
         ? from.line >= 20
         : from.line >= 21;
 
@@ -863,6 +865,193 @@ function evaluateThreatPenaltyForSide(
   }
 
   return riskUnitsDiv10;
+}
+
+const KING_RING_DELTAS: readonly HexCoord[] = [...ORTHOGONAL_DELTAS, ...DIAGONAL_DELTAS];
+
+/**
+ * 4) King Special-Move Rights, Strategic King Safety & Castling Rook Coordination:
+ * Purely state-based (TT-safe) evaluation in units scaled by kingSafetyRightsWeight (default 5 cp/unit):
+ *  - Retained special-move rights on G1/G27 (King's Leap, QR/KR castling, double castling KRR).
+ *    Moving the King forfeits these rights, but the magnitude (~20..45 cp) never blocks sound
+ *    captures or strategically favorable castlings/leaps.
+ *  - Resulting King strategic shelter (own court vs exposed midfield), friendly shield on the
+ *    12-hex ring, enemy attack pressure on King & ring, and post-rights mobility weakness when
+ *    the King has lost special moves and becomes cramped.
+ *  - Affected Rook strategic position & castling fortress: orthogonal King-Rook shelter adjacency
+ *    in own court, connected Rooks along orthogonal rays, and safe Rook activation off initial
+ *    corners (C3/I3 or C25/I25).
+ */
+function evaluateKingSafetyAndSpecialRightsForSide(
+  state: GameState,
+  color: PieceColor,
+  kingMobility: number,
+  friendlyAttacks: ReadonlyMap<string, number>,
+  enemyAttacks: ReadonlyMap<string, number>,
+  phases: GamePhaseWeights
+): number {
+  const kingCoord = findKingHex(state, color);
+  if (!kingCoord) return 0;
+
+  const kingKey = hexKey(kingCoord);
+  const flags = parseCastlingFlags(state.castlingStatus)[color];
+  const kingInitKey = color === 'w' ? 'G1' : 'G27';
+  const qrInitKey = color === 'w' ? 'C3' : 'C25';
+  const krInitKey = color === 'w' ? 'I3' : 'I25';
+
+  // A. Retained King special-move rights (tapers in endgame so King can freely activate)
+  let rightsUnits = 0;
+  if (flags.k && kingKey === kingInitKey) {
+    rightsUnits += 4; // King's Leap right (~20 cp)
+    const qrPiece = state.board.get(qrInitKey);
+    const krPiece = state.board.get(krInitKey);
+    const hasQr = flags.qr && qrPiece?.color === color && qrPiece.type === 'R';
+    const hasKr = flags.kr && krPiece?.color === color && krPiece.type === 'R';
+    if (hasQr) rightsUnits += 2; // Queenside castling (~10 cp)
+    if (hasKr) rightsUnits += 2; // Kingside castling (~10 cp)
+    if (hasQr && hasKr) rightsUnits += 1; // Double castling (KRR) synergy (~5 cp)
+  }
+
+  // B. Resulting King strategic safety, shelter & post-rights mobility
+  let kingSafetyUnits = 0;
+  const inOwnCourt = color === 'w' ? kingCoord.line <= 8 : kingCoord.line >= 20;
+  const inTransitionZone =
+    color === 'w'
+      ? kingCoord.line > 8 && kingCoord.line <= 10
+      : kingCoord.line < 20 && kingCoord.line >= 18;
+
+  if (inOwnCourt) {
+    kingSafetyUnits += 2;
+  } else if (inTransitionZone) {
+    kingSafetyUnits -= 1;
+  } else {
+    const distPastCourt = color === 'w' ? kingCoord.line - 10 : 18 - kingCoord.line;
+    kingSafetyUnits -= 4 + Math.min(4, Math.floor(distPastCourt / 2));
+  }
+
+  // Friendly shield & enemy pressure on the King and its 12-hex ring
+  let shieldCount = 0;
+  let forwardShields = 0;
+  let ringDanger = 0;
+
+  if ((enemyAttacks.get(kingKey) ?? 0) > 0) {
+    kingSafetyUnits -= 3;
+  }
+
+  for (const d of KING_RING_DELTAS) {
+    const nCoord = hexAdd(kingCoord, d);
+    if (!isValidCtlHex(nCoord)) continue;
+    const nKey = hexKey(nCoord);
+    const occ = state.board.get(nKey);
+    if (occ && occ.color === color) {
+      shieldCount++;
+      const isForward = color === 'w' ? nCoord.line > kingCoord.line : nCoord.line < kingCoord.line;
+      if (isForward) forwardShields++;
+    }
+    const eAtk = enemyAttacks.get(nKey) ?? 0;
+    if (eAtk > 0) {
+      const fAtk = friendlyAttacks.get(nKey) ?? 0;
+      ringDanger += fAtk === 0 ? 2 : 1;
+    }
+  }
+
+  kingSafetyUnits += Math.min(4, shieldCount) + Math.min(2, forwardShields);
+  kingSafetyUnits -= Math.min(12, ringDanger);
+
+  // Losing special moves weakens a cramped King that has few safe ring escapes
+  if (!flags.k) {
+    if (kingMobility === 0) {
+      kingSafetyUnits -= 4;
+    } else if (kingMobility === 1) {
+      kingSafetyUnits -= 2;
+    } else if (kingMobility >= 4) {
+      kingSafetyUnits += 2;
+    }
+  }
+
+  // C. Affected Rook strategic position & castling fortress coordination
+  const friendlyRooks: Array<{ key: string; coord: HexCoord; isSafe: boolean }> = [];
+  for (const [rKey, piece] of state.board.entries()) {
+    if (piece.color !== color || piece.type !== 'R') continue;
+    const rCoord = parseCtl(rKey);
+    if (!rCoord) continue;
+    const eAtk = enemyAttacks.get(rKey) ?? 0;
+    const fAtk = friendlyAttacks.get(rKey) ?? 0;
+    friendlyRooks.push({ key: rKey, coord: rCoord, isSafe: eAtk === 0 || fAtk >= eAtk });
+  }
+
+  let fortressRookUnits = 0;
+  let activeRookUnits = 0;
+
+  // Orthogonal King-Rook shelter adjacency in own court (rewarded for KRK, KRD, and 2x for KRR)
+  if (inOwnCourt) {
+    for (const r of friendlyRooks) {
+      if (!r.isSafe) continue;
+      const dq = r.coord.q - kingCoord.q;
+      const dl = r.coord.line - kingCoord.line;
+      const isOrthAdj = ORTHOGONAL_DELTAS.some((d) => d.q === dq && d.line === dl);
+      if (isOrthAdj) {
+        fortressRookUnits += 3;
+      }
+    }
+  }
+
+  // Connected Rooks along an unobstructed orthogonal ray
+  if (friendlyRooks.length >= 2) {
+    let connected = false;
+    for (let i = 0; i < friendlyRooks.length && !connected; i++) {
+      for (let j = i + 1; j < friendlyRooks.length; j++) {
+        if (
+          doesPieceAttackHex(
+            state,
+            friendlyRooks[i].coord,
+            { color, type: 'R' },
+            friendlyRooks[j].coord
+          )
+        ) {
+          connected = true;
+          break;
+        }
+      }
+    }
+    if (connected) activeRookUnits += 3;
+  }
+
+  // Activated safe Rooks off their initial corners (C3/I3 or C25/I25) with open orthogonal reach
+  let mobilizedRookBonus = 0;
+  for (const r of friendlyRooks) {
+    if (!r.isSafe || r.key === qrInitKey || r.key === krInitKey) continue;
+    let reach = 0;
+    for (const dir of ORTHOGONAL_DELTAS) {
+      let cur = hexAdd(r.coord, dir);
+      while (isValidCtlHex(cur)) {
+        const occ = state.board.get(hexKey(cur));
+        if (!occ) {
+          reach++;
+        } else {
+          if (occ.color !== color) reach++;
+          break;
+        }
+        cur = hexAdd(cur, dir);
+      }
+    }
+    if (reach >= 8) {
+      mobilizedRookBonus += 3;
+    } else if (reach >= 5) {
+      mobilizedRookBonus += 2;
+    }
+  }
+  activeRookUnits += Math.min(6, mobilizedRookBonus);
+
+  const rightsScale = 1 - 0.8 * phases.endgame;
+  const safetyScale = 1 - phases.endgame;
+  const rookActivityScale = Math.max(0.35, 1 - 0.5 * phases.endgame);
+
+  return Math.round(
+    rightsUnits * rightsScale +
+      (kingSafetyUnits + fortressRookUnits) * safetyScale +
+      activeRookUnits * rookActivityScale
+  );
 }
 
 function computePinAndPhaseWeightedMobility(
@@ -999,6 +1188,23 @@ export function extractPositionHeuristicFeatures(
   const wThreat = evaluateThreatPenaltyForSide(state, 'w', attacks.w, attacks.bLowest);
   const bThreat = evaluateThreatPenaltyForSide(state, 'b', attacks.b, attacks.wLowest);
 
+  const wKingSafetyRights = evaluateKingSafetyAndSpecialRightsForSide(
+    state,
+    'w',
+    whiteKingMobility,
+    attacks.w,
+    attacks.b,
+    phases
+  );
+  const bKingSafetyRights = evaluateKingSafetyAndSpecialRightsForSide(
+    state,
+    'b',
+    blackKingMobility,
+    attacks.b,
+    attacks.w,
+    phases
+  );
+
   const endgameAssessment = assessMcCooeyEndgame(state);
   const mccooeyEndgameUnits = Math.round(endgameAssessment.adjustmentCp / 10);
 
@@ -1028,6 +1234,7 @@ export function extractPositionHeuristicFeatures(
     endgamePawnDiff:
       whiteTroop.endgamePawnUnits - blackTroop.endgamePawnUnits + mccooeyEndgameUnits,
     threatPenaltyDiff: bThreat - wThreat,
+    kingSafetyRightsDiff: wKingSafetyRights - bKingSafetyRights,
     endgameAssessment,
   };
 }
@@ -1148,10 +1355,17 @@ export function evaluatePositionFastForOrdering(state: GameState): number {
     const sign = piece.color === 'w' ? 1 : -1;
     const dir = piece.color === 'w' ? 1 : -1;
 
-    // Fast Opening Discipline (Major/Medium outside rear zone)
+    // Fast Opening Discipline (Major/Medium outside rear zone; Rooks allowed across own court <=8/>=20)
     if (normOpen > 0.05) {
       if (piece.type === 'R' || piece.type === 'V' || piece.type === 'D') {
-        const inRear = piece.color === 'w' ? coord.line <= 7 : coord.line >= 21;
+        const inRear =
+          piece.color === 'w'
+            ? piece.type === 'R'
+              ? coord.line <= 8
+              : coord.line <= 7
+            : piece.type === 'R'
+              ? coord.line >= 20
+              : coord.line >= 21;
         if (!inRear) {
           const deep = piece.color === 'w' ? (coord.line > 11 ? 2 : 1) : coord.line < 17 ? 2 : 1;
           fastOpenDisc -= sign * 40 * deep;
@@ -1216,11 +1430,25 @@ export function evaluatePositionFastForOrdering(state: GameState): number {
 
   score += Math.round(fastOpenDisc * normOpen) + fastTroop + fastEndgamePawn;
 
-  // Fast King safety (stay in own court in Opening/Middlegame) vs Endgame centralization
+  // Fast King safety & special-move rights (Opening/Middlegame) vs Endgame centralization
   if (wKing && bKing) {
     const midOpen = 1 - normEnd;
     if (wKing.line <= 8) score += Math.round(30 * midOpen);
     if (bKing.line >= 20) score -= Math.round(30 * midOpen);
+
+    const cFlags = parseCastlingFlags(state.castlingStatus);
+    const rightsScale = 1 - 0.8 * normEnd;
+    if (cFlags.w.k && hexKey(wKing) === 'G1') {
+      const wRightsCp =
+        20 + (cFlags.w.qr ? 10 : 0) + (cFlags.w.kr ? 10 : 0) + (cFlags.w.qr && cFlags.w.kr ? 5 : 0);
+      score += Math.round(wRightsCp * rightsScale);
+    }
+    if (cFlags.b.k && hexKey(bKing) === 'G27') {
+      const bRightsCp =
+        20 + (cFlags.b.qr ? 10 : 0) + (cFlags.b.kr ? 10 : 0) + (cFlags.b.qr && cFlags.b.kr ? 5 : 0);
+      score -= Math.round(bRightsCp * rightsScale);
+    }
+
     if (normEnd > 0.25) {
       const wDistCenter = hexDistance(CENTER_F14_HEX, wKing);
       const bDistCenter = hexDistance(CENTER_F14_HEX, bKing);
@@ -1351,8 +1579,22 @@ export function scoreMoveFastIncremental(
   if (phaseCtx.opening > 0.05) {
     const isMajor = effectiveType === 'R' || effectiveType === 'V' || effectiveType === 'D';
     if (isMajor) {
-      const fromRear = color === 'w' ? move.from.line <= 7 : move.from.line >= 21;
-      const toRear = color === 'w' ? move.to.line <= 7 : move.to.line >= 21;
+      const fromRear =
+        color === 'w'
+          ? effectiveType === 'R'
+            ? move.from.line <= 8
+            : move.from.line <= 7
+          : effectiveType === 'R'
+            ? move.from.line >= 20
+            : move.from.line >= 21;
+      const toRear =
+        color === 'w'
+          ? effectiveType === 'R'
+            ? move.to.line <= 8
+            : move.to.line <= 7
+          : effectiveType === 'R'
+            ? move.to.line >= 20
+            : move.to.line >= 21;
       if (fromRear && !toRear) {
         const deep = color === 'w' ? (move.to.line > 11 ? 2 : 1) : move.to.line < 17 ? 2 : 1;
         delta -= Math.round(52 * deep * phaseCtx.opening);
@@ -1413,11 +1655,29 @@ export function scoreMoveFastIncremental(
       delta += 32;
     }
   } else if (effectiveType === 'K') {
-    if (move.castling) delta += Math.round(45 * (1 - phaseCtx.endgame));
+    const cFlags = parseCastlingFlags(state.castlingStatus)[color];
+    const rightsScale = 1 - 0.8 * phaseCtx.endgame;
+    const midOpen = 1 - phaseCtx.endgame;
+
+    // Penalize forfeiting special-move rights when moving an unmoved King
+    if (cFlags.k) {
+      const lostRightsCp =
+        20 + (cFlags.qr ? 10 : 0) + (cFlags.kr ? 10 : 0) + (cFlags.qr && cFlags.kr ? 5 : 0);
+      delta -= Math.round(lostRightsCp * rightsScale);
+    }
+
+    // Castling offsets rights loss with Rook fortress coordination (stronger for double castling KRR)
+    if (move.castling) {
+      const rookCount = move.castling.rooks.length;
+      delta += Math.round((rookCount >= 2 ? 75 : 55) * midOpen);
+    }
+
     const fromOwnCourt = color === 'w' ? move.from.line <= 8 : move.from.line >= 20;
     const toOwnCourt = color === 'w' ? move.to.line <= 8 : move.to.line >= 20;
     if (fromOwnCourt && !toOwnCourt) {
-      delta -= Math.round(35 * (1 - phaseCtx.endgame));
+      delta -= Math.round(35 * midOpen);
+    } else if (!fromOwnCourt && toOwnCourt) {
+      delta += Math.round(25 * midOpen);
     }
   }
 

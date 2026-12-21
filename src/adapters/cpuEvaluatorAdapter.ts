@@ -4,7 +4,7 @@ import { extractPositionHeuristicFeatures } from '../core/heuristicFeatures';
 import { hexDistance, hexThreeColorIndex, parseCtl } from '../core/hexCoords';
 
 export const DEFAULT_HEURISTIC_WEIGHTS: EvaluatorWeights = {
-  version: 'weights-v4-troop-phase-threat-qsearch',
+  version: 'weights-v5-king-rights-safety',
   material: {
     K: 20000,
     D: 1600,
@@ -26,6 +26,7 @@ export const DEFAULT_HEURISTIC_WEIGHTS: EvaluatorWeights = {
   openingDisciplineWeight: 20,
   endgamePawnWeight: 10,
   threatPenaltyWeight: 3,
+  kingSafetyRightsWeight: 5,
 };
 
 const CENTER_HEX = { q: 0, line: 14 }; // F14
@@ -102,6 +103,9 @@ export class CpuReferenceEvaluator implements IBatchEvaluator {
 
     // 7) Static threatened piece penalty (undefended or lower-valued attacker)
     score += features.threatPenaltyDiff * this.weights.threatPenaltyWeight;
+
+    // 8) King special-move rights, strategic safety & castling Rook coordination
+    score += features.kingSafetyRightsDiff * this.weights.kingSafetyRightsWeight;
 
     return score;
   }

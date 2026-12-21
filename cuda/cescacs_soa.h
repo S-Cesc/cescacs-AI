@@ -7,7 +7,7 @@
 namespace cescacs {
 
 constexpr uint32_t PACKET_MAGIC = 0x43534543U; // "CESC" little-endian ('C','E','S','C')
-constexpr uint32_t PACKET_VERSION = 3U;
+constexpr uint32_t PACKET_VERSION = 4U;
 constexpr uint32_t NUM_HEXES = 169U;
 constexpr uint32_t WARP_SIZE = 32U;
 
@@ -30,7 +30,7 @@ constexpr uint8_t COLOR_BLACK_BIT = 0x10; // 0x00 = White, 0x10 = Black
 #pragma pack(push, 1)
 struct PacketHeader {
   uint32_t magic;       // PACKET_MAGIC
-  uint32_t version;     // PACKET_VERSION (3)
+  uint32_t version;     // PACKET_VERSION (4)
   uint32_t batchSize;   // Number of boards in batch
   uint32_t pitch;       // Warp-aligned stride (>= batchSize, multiple of 32)
   uint32_t numHexes;    // 169
@@ -50,7 +50,7 @@ struct EvaluatorWeightsWire {
   int32_t openingDisciplineWeight;   // +20 by default
   int32_t endgamePawnWeight;         // +10 by default
   int32_t threatPenaltyWeight;       // +3 by default (30% of risk)
-  int32_t reserved;                  // 0
+  int32_t kingSafetyRightsWeight;    // +5 by default
 };
 #pragma pack(pop)
 

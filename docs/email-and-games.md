@@ -65,6 +65,9 @@ Gestionat pel mòdul pur `src/core/gameArchive.ts` i `GameCoordinator.loadGame(.
 ```json
 {
   "format": "cescacs-game-v1",
+  "status": "in-progress",
+  "result": "*",
+  "outcome": null,
   "initialPdtl": "",
   "moves": [
     "E7‐E13",
@@ -74,6 +77,26 @@ Gestionat pel mòdul pur `src/core/gameArchive.ts` i `GameCoordinator.loadGame(.
   "savedAtIso": "2026-12-17T12:45:00.000Z"
 }
 ```
+Quan la partida ha finalitzat (mat, ofegat, taules per reglament, taules pactades o abandonament):
+```json
+{
+  "format": "cescacs-game-v1",
+  "status": "finished",
+  "result": "1-1",
+  "outcome": {
+    "reason": "agreed-draw",
+    "winner": "draw",
+    "label": "Draw by agreement (1-1)"
+  },
+  "initialPdtl": "",
+  "moves": ["E7‐E13", "K24‐K21"],
+  "currentPdtl": "/28:v/.../0:V/ w RKRrkr - 0 2",
+  "savedAtIso": "2026-12-21T10:48:00.000Z"
+}
+```
+- **`status`**: Distingeix explícitament les partides en curs (`"in-progress"`) de les partides acabades (`"finished"`).
+- **`result`**: Puntuació oficial de C'escacs: `"*"` mentre la partida està en curs; `"3-0"` / `"0-3"` (mat o abandonament), `"2-1"` / `"1-2"` (ofegat) o `"1-1"` (taules pactades `agreed-draw`, material insuficient, repetició o límit de jugades).
+- **`outcome`**: `null` mentre està en curs, o `{ reason, winner, label }` quan ha finalitzat (`reason`: `'checkmate' | 'stalemate' | 'insufficient-material' | 'threefold-repetition' | 'fivefold-repetition' | 'fifty-move' | 'seventy-five-move' | 'agreed-draw' | 'resignation'`); en recarregar un JSON finalitzat (inclòs un abandonament o unes taules pactades), el motor restaura automàticament l'estat `finished` i el desenllaç registrat, mantenint **Explore Board** disponible per analitzar continuacions. *(Es manté compatibilitat amb fitxers JSON antics sense aquests camps.)*
 - **`initialPdtl`**: És una **cadena buida (`""`)** sempre que la partida hagi començat des de la posició inicial oficial per defecte (`INITIAL_CESCACS_PDTL`). Si la partida va començar des d'una posició personalitzada, conté exactament aquell PDTL inicial.
 - **`moves`**: Tots els moviments posteriors en notació `CTL-AN`.
 

@@ -21,24 +21,24 @@ GameCoordinator (Layer 2)
 
 ---
 
-## 2. Format binari Structure-of-Arrays (`CESC` v3)
+## 2. Format binari Structure-of-Arrays (`CESC` v4)
 
 Per aconseguir lectures coalescents (*warp-coalesced loads*) a la GPU, `encodeSoABatch` organitza els `batchSize` taulers en **Structure-of-Arrays** amb alineació de *pitch* a múltiples de `32` (`WARP_SIZE`), exactament alineat amb `cuda/cescacs_soa.h`:
 
 1. **Capçalera (`PacketHeader`, 32 bytes little-endian)**:
    - `magic` (`uint32`): `0x43534543` (`"CESC"`)
-   - `version` (`uint32`): `3`
+   - `version` (`uint32`): `4`
    - `batchSize` (`uint32`): nombre de posicions al lot (`N`)
    - `pitch` (`uint32`): `ceil(N / 32) * 32`
    - `numHexes` (`uint32`): `169`
-   - `flags` (`uint32`): bit `0` = `1` si el host envia els 9 canals topològics i de fase exactes
+   - `flags` (`uint32`): bit `0` = `1` si el host envia els 10 canals topològics i de fase exactes
    - `reserved` (`uint64`): `0`
 2. **Pesos heurístics (`EvaluatorWeightsWire`, 80 bytes, 20 × `int32`)**:
    - `material[0..8]` en l'ordre `[P, E, J, N, G, R, V, D, K]`
    - `threeBishopBonus` (`100`), `centerControlBonusPerRing` (`10`), `mobilityWeight` (`2`)
    - `kingMobilityWeight` (`5`), `ownCourtControlWeight` (`4`), `softPinPenaltyWeight` (`25`)
    - `troopStructureWeight` (`15`), `openingDisciplineWeight` (`20`), `endgamePawnWeight` (`10`), `threatPenaltyWeight` (`3`)
-   - `reserved` (`0`)
+   - `kingSafetyRightsWeight` (`5`)
 3. **Arrays SoA alineats a `pitch`**:
    - `turns[pitch]` (`uint8`): `0` (Blanques) / `1` (Negres)
    - `centerPhasePct[pitch]` (`int16`): factor de fase del centre (`40..115`%)
@@ -50,6 +50,7 @@ Per aconseguir lectures coalescents (*warp-coalesced loads*) a la GPU, `encodeSo
    - `openingDisciplineDiff[pitch]` (`int16`): disciplina d'obertura de peces majors i pegassos
    - `endgamePawnDiff[pitch]` (`int16`): peons avançats/defensats i obsolescència d'elefants al final
    - `threatPenaltyDiff[pitch]` (`int16`): diferencial de penalització per peces amenaçades
+   - `kingSafetyRightsDiff[pitch]` (`int16`): drets especials del Rei, seguretat/refugi del Rei i coordinació de Torres en l'enroc
    - `hexPlanes[169 * pitch]` (`uint8`): per a cada hexcac `h` (`0..168`), `0` si buit o `(pieceCode 1..9) | (0x10 si negre)`.
 4. **Resposta del servidor**:
    - `int32[N]` en centipeons des de la perspectiva de les Blanques (`Content-Type: application/octet-stream`), amb capçaleres `X-Cuda-Kernel-Us` i `X-Cuda-Device`.
@@ -66,7 +67,7 @@ Per aconseguir lectures coalescents (*warp-coalesced loads*) a la GPU, `encodeSo
 - **Funció d'avaluació paral·lela (`cescacsEvalKernel`)**:
   - Cada fil `tid` processa un tauler recorrent els `169` plans `hexPlanes[h * pitch + tid]`:
     - Suma material, calcula el control del centre escalat per `centerPhasePct[tid]` i la màscara de colors dels alfils (`J`) per aplicar el bo oficial de tres alfils (`+100` / `-100`).
-    - Quan `flags & 1`, aplica els 9 canals exactes coalescents (garantint paritat total bit a bit amb `CpuReferenceEvaluator`). Si `flags == 0`, aplica aproximacions paral·leles GPU de mobilitat i ocupació de cort mitjançant `d_hex_line[h]`.
+    - Quan `flags & 1`, aplica els 10 canals exactes coalescents (garantint paritat total bit a bit amb `CpuReferenceEvaluator`). Si `flags == 0`, aplica aproximacions paral·leles GPU de mobilitat i ocupació de cort mitjançant `d_hex_line[h]`.
 
 ---
 
