@@ -1325,6 +1325,10 @@ Ran for ~2min 45s (2026-12-21 07:37:40–07:40:25 -08:00)
 
 S'ha afegit una línia discreta d'avaluació de l'hexcaquer en lletra petita (`11px`, monoespaiada i suau) tant al prototip principal (tauler principal, **Explore Board** i **Explore Game**) com a **C'escacs Lite** (actualitzada també en navegar pel visor). Mostra en tot moment la puntuació estàtica de la posició actual per a Blanques i per a Negres, i mostra l'increment informatiu `(Δ...)` ja sumat únicament al costat que acaba de jugar (cap increment a la posició inicial), recompilant també `dist-lite/` i `/lite/index.html`.
 
+---
 
+<mark>L'execució del prototip requereix fer servir Gemini, o només fa servir recursos locals?</mark>
+Gemini 4 Hydrogen
+Ran for ~15s (2026-12-31 06:01:15–06:01:30 -08:00)
 
-
+No, l'execució del prototip (i tampoc la de **C'escacs Lite**) no utilitza ni requereix Gemini: no hi ha cap crida ni importació de l'API de Gemini en el codi de l'aplicació. Tot funciona al 100% amb recursos locals al navegador (motor de regles, cerca Alpha-Beta, avaluació CPU/WebAssembly/WebGPU i `localStorage`), i les úniques connexions externes són opcionals i també locals si les actives (el servidor CUDA local `http://127.0.0.1:8787` o la xarxa P2P/LAN).
